@@ -120,6 +120,8 @@ export function extractInputData(toolName: string, input: Record<string, unknown
   if (!input) { return undefined }
   try {
     switch (toolName) {
+      case 'Bash':
+        return { command: String(input.command || '').slice(0, EDIT_CONTENT_MAX) }
       case 'Edit':
         return {
           file_path: String(input.file_path || ''),

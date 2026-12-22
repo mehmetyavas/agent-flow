@@ -16,6 +16,7 @@ import { scanSubagentsDir, readSubagentNewLines, newestSubagentMtime } from '../
 import { followSession } from '../extension/src/session-relocation'
 import { handlePermissionDetection } from '../extension/src/permission-detection'
 import { CodexSessionWatcher } from '../extension/src/codex-session-watcher'
+import { AgySource, ExternalAgentsWatcher, OpencodeSource } from '../extension/src/external-agents'
 import { HookSessionTracker } from '../extension/src/hook-sessions'
 import {
   INACTIVITY_TIMEOUT_MS, SCAN_INTERVAL_MS, ACTIVE_SESSION_AGE_S, POLL_FALLBACK_MS,
@@ -30,6 +31,7 @@ const DISCOVERY_DIR = path.join(os.homedir(), '.claude', 'agent-flow')
 const CLAUDE_DIR = path.join(os.homedir(), '.claude', 'projects')
 
 let relayCreated = false
+let externalAgents: ExternalAgentsWatcher | null = null
 let verbose = false
 let sessionEventCount = 0
 /** Distinct model IDs seen across all watched sessions during this relay session.
@@ -83,6 +85,7 @@ const eventBuffer = new Map<string, AgentEvent[]>()
 
 function broadcastEvent(event: AgentEvent) {
   sessionEventCount++
+  externalAgents?.observe(event)
   if (event.type === 'model_detected') {
     const m = (event.payload as { model?: unknown } | undefined)?.model
     if (typeof m === 'string' && m.length > 0) observedModels.add(m)
@@ -408,6 +411,15 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
   let scanInterval: NodeJS.Timeout | null = null
   let projectDirWatcher: fs.FSWatcher | null = null
 
+  // opencode and Antigravity agents, attached under the Claude agent that
+  // launched them when there is one. Created first so it sees every launch.
+  externalAgents = new ExternalAgentsWatcher({
+    emit: broadcastEvent,
+    lifecycle: broadcastSessionLifecycle,
+    elapsed,
+    touch: (sessionId) => resetInactivityTimer(sessionId),
+  }, [new OpencodeSource(), new AgySource()])
+
   if (wantClaude) {
     hookServer = new HookServer()
     const hookPort = await hookServer.start()
@@ -462,6 +474,8 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
     })
     codexWatcher.start()
   }
+
+  externalAgents.start()
 
   const telemetry = options.telemetry
   const sessionStart = Date.now()
@@ -521,22 +535,19 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
       }
       sessionList.push(...hookSessions.getActiveSessions().filter(s => !sessions.has(s.id)))
       if (codexWatcher) sessionList.push(...codexWatcher.getActiveSessions())
+      if (externalAgents) sessionList.push(...externalAgents.getActiveSessions())
       if (sessionList.length > 0) {
         sendSSE(res, { type: 'session-list', sessions: sessionList })
       }
 
-      // Replay buffered events for the most recent active session
-      const sorted = [...sessionList].sort((a, b) => {
-        const aActive = a.status === 'active' ? 1 : 0
-        const bActive = b.status === 'active' ? 1 : 0
-        if (aActive !== bActive) return bActive - aActive
-        return b.lastActivityTime - a.lastActivityTime
-      })
-      if (sorted.length > 0) {
-        const buffered = eventBuffer.get(sorted[0].id)
-        if (buffered) {
-          sendSSE(res, { type: 'agent-event-batch', events: buffered })
-        }
+      // Replay every listed session: the client keeps events per tab, so tabs
+      // other than the selected one would otherwise stay empty after a reload.
+      // The most recent active session, which the client selects, goes first.
+      const sorted = [...sessionList].sort((a, b) =>
+        Number(b.status === 'active') - Number(a.status === 'active') || b.lastActivityTime - a.lastActivityTime)
+      for (const { id } of sorted) {
+        const buffered = eventBuffer.get(id)
+        if (buffered) sendSSE(res, { type: 'agent-event-batch', events: buffered })
       }
     },
 
@@ -567,6 +578,7 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
         }
       }
       codexWatcher?.dispose()
+      externalAgents?.dispose()
     },
   }
 }
