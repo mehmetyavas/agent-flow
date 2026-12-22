@@ -125,7 +125,7 @@ export const EDIT_CONTENT_MAX = 500
 export const WEB_FETCH_PROMPT_MAX = 200
 
 /** Subagent child name max */
-export const CHILD_NAME_MAX = 30
+export const CHILD_NAME_MAX = 60
 
 /** Skill name max */
 export const SKILL_NAME_MAX = 40

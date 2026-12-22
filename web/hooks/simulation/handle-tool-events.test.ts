@@ -62,3 +62,22 @@ test('falls back to name matching for events without ids (older recordings)', ()
   end(21)
   assert.deepEqual(states(), { 'src/a.ts': 'complete', 'src/c.ts': 'complete' })
 })
+
+test('a late tool result does not revive a completed agent', () => {
+  const { state, start, end, states } = setup()
+  start(10, 'src/a.ts', 'toolu_a')
+  state.agents.set('orchestrator', { ...state.agents.get('orchestrator')!, state: 'complete' })
+  end(11, 'toolu_a')
+  assert.equal(state.agents.get('orchestrator')?.state, 'complete')
+  assert.deepEqual(states(), { 'src/a.ts': 'complete' })
+})
+
+test('a hand-back call read right after completion does not revive the agent, a later call does', () => {
+  const { state, start, end } = setup()
+  state.agents.set('orchestrator', { ...state.agents.get('orchestrator')!, state: 'complete', completeTime: 10 })
+  start(10, 'report', 'toolu_a')
+  end(10, 'toolu_a')
+  assert.equal(state.agents.get('orchestrator')?.state, 'complete')
+  start(60, 'src/a.ts', 'toolu_b')
+  assert.equal(state.agents.get('orchestrator')?.state, 'tool_calling')
+})

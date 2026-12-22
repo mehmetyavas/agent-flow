@@ -3,6 +3,17 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { vscodeBridge, type ConnectionStatus, type AgentEvent, type SessionInfo } from '@/lib/vscode-bridge'
 import { SimulationEvent } from '@/lib/agent-types'
+import { ALL_SESSIONS, mergeSessions, scopedId, toSharedEvent } from '@/lib/all-sessions'
+
+/** Wait for the replayed histories before merging them, so they play in order */
+const MERGE_DELAY_MS = 400
+
+function labelEvent(session: SessionInfo): SimulationEvent {
+  return {
+    time: 0, type: 'agent_label', sessionId: ALL_SESSIONS,
+    payload: { name: scopedId(session.id, 'orchestrator'), label: session.label },
+  }
+}
 
 interface BridgeHookResult {
   isVSCode: boolean
@@ -31,6 +42,8 @@ interface BridgeHookResult {
   selectedSessionIdRef: React.RefObject<string | null>
   /** Session IDs that have received events while not selected */
   sessionsWithActivity: Set<string>
+  /** Changes when the shared view has to be rebuilt (a session was closed or came back) */
+  sharedViewVersion: number
   /** Remove a session from the list */
   removeSession: (sessionId: string) => void
 }
@@ -62,6 +75,28 @@ export function useVSCodeBridge(): BridgeHookResult {
    *  Prevents the animation frame from processing events in the wrong simulation context. */
   const sessionSwitchPendingRef = useRef(false)
   const [sessionsWithActivity, setSessionsWithActivity] = useState<Set<string>>(new Set())
+
+  /** Shown sessions by id; a ref because events arrive between renders */
+  const knownSessionsRef = useRef<Map<string, SessionInfo>>(new Map())
+  const mergeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const sharedBaseRef = useRef(0)
+  const [sharedViewVersion, setSharedViewVersion] = useState(0)
+
+  /** Merge every shown session into pending, replacing what is there */
+  const flushShared = useCallback(() => {
+    if (mergeTimerRef.current) clearTimeout(mergeTimerRef.current)
+    mergeTimerRef.current = setTimeout(() => {
+      mergeTimerRef.current = null
+      if (selectedSessionIdRef.current !== ALL_SESSIONS) return
+      const shown = [...knownSessionsRef.current.values()]
+      sharedBaseRef.current = Math.min(...shown.map(s => s.startTime))
+      sessionSwitchPendingRef.current = false
+      pendingEventsRef.current.length = 0
+      for (const e of mergeSessions(shown, sessionEventsRef.current, sharedBaseRef.current)) pendingEventsRef.current.push(e)
+      pendingEventsRef.current.push(...shown.map(labelEvent))
+      setEventVersion(v => v + 1)
+    }, MERGE_DELAY_MS)
+  }, [])
 
   // Connect to standalone dev relay server via SSE when not in VS Code
   useEffect(() => {
@@ -140,6 +175,12 @@ export function useVSCodeBridge(): BridgeHookResult {
       if (selected && event.sessionId === selected && !sessionSwitchPendingRef.current) {
         pendingEventsRef.current.push(simEvent)
         setEventVersion(v => v + 1)
+      } else if (selected === ALL_SESSIONS) {
+        const session = event.sessionId && knownSessionsRef.current.get(event.sessionId)
+        if (session && !sessionSwitchPendingRef.current) {
+          pendingEventsRef.current.push(toSharedEvent(simEvent, session, sharedBaseRef.current))
+          setEventVersion(v => v + 1)
+        }
       } else if (event.sessionId && event.sessionId !== selected) {
         // Track background activity for unselected sessions
         setSessionsWithActivity(prev => {
@@ -155,6 +196,9 @@ export function useVSCodeBridge(): BridgeHookResult {
         const saved = dismissedSessionsRef.current.get(event.sessionId)
         dismissedSessionsRef.current.delete(event.sessionId)
         if (saved) {
+          knownSessionsRef.current.set(saved.id, saved)
+          if (selectedSessionIdRef.current === ALL_SESSIONS) sessionSwitchPendingRef.current = true
+          setSharedViewVersion(v => v + 1)
           setSessions(prev => {
             if (prev.find(s => s.id === saved.id)) return prev
             return [...prev, { ...saved, status: 'active' as const, lastActivityTime: Date.now() }]
@@ -184,6 +228,7 @@ export function useVSCodeBridge(): BridgeHookResult {
         selectedSessionIdRef.current = null
         pendingEventsRef.current.length = 0
         sessionEventsRef.current.clear()
+        knownSessionsRef.current.clear()
         setSessionsWithActivity(new Set())
         dismissedSessionsRef.current.clear()
         setEventVersion(v => v + 1)
@@ -192,6 +237,7 @@ export function useVSCodeBridge(): BridgeHookResult {
       if (type === 'list') {
         const sessionList = data as SessionInfo[]
         setSessions(sessionList)
+        knownSessionsRef.current = new Map(sessionList.map(s => [s.id, s]))
         // Auto-select: prefer active sessions, then most recently active.
         // Only set selection — useLayoutEffect handles flushing events.
         if (!selectedSessionIdRef.current && sessionList.length > 0) {
@@ -201,7 +247,7 @@ export function useVSCodeBridge(): BridgeHookResult {
             if (aActive !== bActive) return bActive - aActive
             return b.lastActivityTime - a.lastActivityTime
           })
-          const autoId = sorted[0].id
+          const autoId = sorted.length > 1 ? ALL_SESSIONS : sorted[0].id
           sessionSwitchPendingRef.current = true
           pendingEventsRef.current.length = 0
           selectedSessionIdRef.current = autoId
@@ -213,7 +259,9 @@ export function useVSCodeBridge(): BridgeHookResult {
         // be showing. Re-arming the switch for the same id would set
         // sessionSwitchPendingRef without anything ever clearing it (the layout
         // effect only runs when the selection changes), freezing event delivery.
-        const alreadySelected = session.id === selectedSessionIdRef.current
+        const selected = selectedSessionIdRef.current
+        const alreadySelected = session.id === selected || selected === ALL_SESSIONS
+        if (!knownSessionsRef.current.has(session.id)) knownSessionsRef.current.set(session.id, session)
         setSessions(prev => {
           const existing = prev.find(s => s.id === session.id)
           if (existing) {
@@ -230,13 +278,24 @@ export function useVSCodeBridge(): BridgeHookResult {
         // events in the wrong simulation state before useLayoutEffect swaps it.
         sessionSwitchPendingRef.current = true
         pendingEventsRef.current.length = 0
-        selectedSessionIdRef.current = session.id
-        setSelectedSessionId(session.id)
+        // A second session opens the shared view instead of hiding the first one
+        const nextId = knownSessionsRef.current.size > 1 ? ALL_SESSIONS : session.id
+        selectedSessionIdRef.current = nextId
+        setSelectedSessionId(nextId)
       } else if (type === 'updated') {
         const { sessionId, label } = data as { sessionId: string; label: string }
         setSessions(prev => prev.map(s =>
           s.id === sessionId ? { ...s, label } : s
         ))
+        const known = knownSessionsRef.current.get(sessionId)
+        if (known) {
+          const renamed = { ...known, label }
+          knownSessionsRef.current.set(sessionId, renamed)
+          if (selectedSessionIdRef.current === ALL_SESSIONS && !sessionSwitchPendingRef.current) {
+            pendingEventsRef.current.push(labelEvent(renamed))
+            setEventVersion(v => v + 1)
+          }
+        }
       } else if (type === 'ended') {
         const sessionId = data as string
         setSessions(prev => prev.map(s =>
@@ -268,7 +327,9 @@ export function useVSCodeBridge(): BridgeHookResult {
     pendingEventsRef.current.length = 0
     selectedSessionIdRef.current = sessionId
     setSelectedSessionId(sessionId)
-    if (sessionId) {
+    if (sessionId === ALL_SESSIONS) {
+      setSessionsWithActivity(new Set())
+    } else if (sessionId) {
       setSessionsWithActivity(prev => {
         if (!prev.has(sessionId)) return prev
         const next = new Set(prev)
@@ -281,12 +342,16 @@ export function useVSCodeBridge(): BridgeHookResult {
   /** Flush buffered events for the selected session into pending.
    *  Must be called from useLayoutEffect AFTER simulation state is saved/swapped. */
   const flushSessionEvents = useCallback((sessionId: string, fromIndex = 0) => {
+    if (sessionId === ALL_SESSIONS) {
+      flushShared()
+      return
+    }
     sessionSwitchPendingRef.current = false
     const buffered = sessionEventsRef.current.get(sessionId) || []
     pendingEventsRef.current.length = 0
     pendingEventsRef.current.push(...buffered.slice(fromIndex))
     setEventVersion(v => v + 1)
-  }, [])
+  }, [flushShared])
 
   const getSessionEventCount = useCallback((sessionId: string): number => {
     return sessionEventsRef.current.get(sessionId)?.length ?? 0
@@ -295,6 +360,9 @@ export function useVSCodeBridge(): BridgeHookResult {
   const dismissedSessionsRef = useRef<Map<string, SessionInfo>>(new Map())
 
   const removeSession = useCallback((sessionId: string) => {
+    knownSessionsRef.current.delete(sessionId)
+    if (selectedSessionIdRef.current === ALL_SESSIONS) sessionSwitchPendingRef.current = true
+    setSharedViewVersion(v => v + 1)
     setSessions(prev => {
       const session = prev.find(s => s.id === sessionId)
       if (session) { dismissedSessionsRef.current.set(sessionId, session) }
@@ -327,6 +395,7 @@ export function useVSCodeBridge(): BridgeHookResult {
     flushSessionEvents,
     getSessionEventCount,
     sessionsWithActivity,
+    sharedViewVersion,
     removeSession,
   }
 }

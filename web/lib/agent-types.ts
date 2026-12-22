@@ -12,6 +12,8 @@ export interface ContextBreakdown {
   subagentResults: number // results from child agents
 }
 
+export type AgentOutcome = 'done' | 'stopped' | 'failed'
+
 export interface Agent {
   id: string
   name: string
@@ -38,6 +40,8 @@ export interface Agent {
   task?: string
   spawnTime: number
   completeTime?: number
+  /** How the last run ended, as reported to the parent */
+  outcome?: AgentOutcome
   opacity: number
   scale: number
   /** Queued text bubbles shown on canvas — newest pushed to end */
@@ -165,6 +169,7 @@ export interface SimulationEvent {
     | 'subagent_dispatch'
     | 'subagent_return'
     | 'permission_requested'
+    | 'agent_label'
   payload: Record<string, unknown>
   sessionId?: string
 }

@@ -1,6 +1,15 @@
+import type { AgentOutcome } from '@/lib/agent-types'
 import { COLORS } from '@/lib/colors'
 import type { MutableEventState } from './process-event'
 import { edgeId, asString, LABEL_LEN_SHORT } from './types'
+
+/** Background runs that did not complete are reported as "[status] summary" */
+export function parseOutcome(summary: string): AgentOutcome {
+  const status = /^\[(\w+)\]/.exec(summary)?.[1]
+  if (status === 'killed' || status === 'stopped') return 'stopped'
+  if (status === 'failed' || status === 'error') return 'failed'
+  return 'done'
+}
 
 export function handleSubagentDispatch(
   payload: Record<string, unknown>,
@@ -30,6 +39,8 @@ export function handleSubagentReturn(
   const childName = asString(payload.child)
   const eid = edgeId(parentName, childName)
   const summary = asString(payload.summary)
+  const child = state.agents.get(childName)
+  if (child) state.agents.set(childName, { ...child, outcome: parseOutcome(summary) })
 
   state.particles.push({
     id: `p-ret-${currentTime}-${eid}`,

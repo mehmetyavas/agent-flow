@@ -7,6 +7,7 @@
  * so a chain such as "Opus → DeepSeek → sub-agent" renders as one tree.
  * Otherwise it gets a tab of its own.
  */
+import { execFile } from 'child_process'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -22,6 +23,11 @@ const LAUNCH_END_SLACK_MS = 3_000
 const LAUNCH_AFTER_MS = 8_000
 /** Wait this long for a matching launch before giving a run its own tab. */
 const LINK_GRACE_MS = 8_000
+/** With no launch in sight, only this long for a late Bash event, then an own tab. */
+const SOLO_GRACE_MS = 3_000
+/** How often to ask which conversations a process still holds open. */
+const PROBE_EVERY_MS = 5_000
+const PROBE_TIMEOUT_MS = 3_000
 /** Steps replayed when a run is first seen. */
 const CATCH_UP_STEPS = 40
 const NAME_MAX = 24
@@ -47,6 +53,8 @@ export interface ExternalRun {
   finished: boolean
   tokens: number
   steps: ExternalStep[]
+  /** true: a process holds the run open; false: it did and has exited; absent: unknown */
+  live?: boolean
 }
 
 export interface ExternalSource {
@@ -75,6 +83,10 @@ interface Attached {
   tokens: number
   steps: Map<string, string>
   ownTab: boolean
+  /** Held open by its process: neither a final reply nor silence ends it */
+  live?: boolean
+  /** Already reported as waiting for the user */
+  idle?: boolean
   startedAt: number
   updatedAt: number
 }
@@ -167,15 +179,17 @@ export class ExternalAgentsWatcher {
   }
 
   poll(): void {
+    const seen = new Set<string>()
     const since = this.now() - ACTIVE_SESSION_AGE_S * 1000
     for (const source of this.sources) {
       let runs: ExternalRun[] = []
       try { runs = source.read(since) } catch { /* store locked or mid-write: next poll */ }
-      for (const run of runs) this.update(run)
+      for (const run of runs) { seen.add(run.id); this.update(run) }
     }
     // A killed process never writes its end. Close it; new activity revives it.
-    for (const a of this.attached.values()) {
-      if (!a.finished && a.updatedAt < since) this.finish(a, 'no activity')
+    for (const [id, a] of this.attached) {
+      if (!seen.has(id)) a.live = false
+      if (!a.finished && !a.live && a.updatedAt < since) this.finish(a, 'no activity')
     }
   }
 
@@ -207,7 +221,7 @@ export class ExternalAgentsWatcher {
     if (run.parentId && this.now() - run.createdAt < LINK_GRACE_MS) return null
     const launch = this.findLaunch(run)
     if (launch) return { ...base, sessionId: launch.sessionId, name: unique, parent: launch.agent, ownTab: false }
-    if (this.now() - run.createdAt < LINK_GRACE_MS) return null
+    if (this.now() - run.createdAt < SOLO_GRACE_MS) return null
     return { ...base, sessionId: run.id, name: title.slice(0, NAME_MAX), parent: null, ownTab: true }
   }
 
@@ -216,7 +230,9 @@ export class ExternalAgentsWatcher {
   }
 
   private emit(a: Attached, type: AgentEvent['type'], payload: Record<string, unknown>): void {
-    const time = a.ownTab ? Math.max(0, (this.now() - a.startedAt) / 1000) : this.delegate.elapsed(a.sessionId)
+    // Sub-agents of a run with its own tab share that tab's clock
+    const root = a.ownTab ? a : this.attached.get(a.sessionId)
+    const time = root ? Math.max(0, (this.now() - root.startedAt) / 1000) : this.delegate.elapsed(a.sessionId)
     this.delegate.emit({ time, type, payload, sessionId: a.sessionId })
   }
 
@@ -242,7 +258,12 @@ export class ExternalAgentsWatcher {
       this.attached.set(run.id, a)
       this.spawn(a, task)
       for (const s of run.steps.slice(0, -CATCH_UP_STEPS)) a.steps.set(s.key, 'skipped')
-    } else if (a.finished && !run.finished) {
+    }
+    // Only a tab of its own follows its process; launched runs end with their reply
+    const live = a.ownTab ? run.live : undefined
+    const done = run.finished || live === false
+    a.live = live === true
+    if (a.finished && (!done || a.live)) {
       a.finished = false
       this.spawn(a, task)
     }
@@ -288,13 +309,18 @@ export class ExternalAgentsWatcher {
     }
     if (changed && !a.ownTab) this.delegate.touch(a.sessionId)
 
-    if (run.finished && !a.finished) {
+    if (!done) a.idle = false
+    else if (a.live) {
+      if (changed || !a.idle) this.emit(a, 'agent_idle', { name: agent, waiting: true })
+      a.idle = true
+    } else if (!a.finished) {
       this.finish(a, [...run.steps].reverse().find(s => s.kind === 'message' && s.role === 'assistant')?.text ?? '')
     }
   }
 
   private finish(a: Attached, summary: string): void {
     a.finished = true
+    a.idle = false
     const name = this.agentName(a)
     if (!a.ownTab) this.emit(a, 'subagent_return', { child: name, parent: a.parent, summary: summary.slice(0, ARGS_MAX) })
     this.emit(a, 'agent_complete', { name })
@@ -405,47 +431,146 @@ interface AgyRecord {
   tool_calls?: { name?: string; args?: Record<string, unknown> }[]
 }
 
-/** Reads ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl. */
+/** Those of the given files that some process has open; null when that cannot be told. */
+export type OpenFileProbe = (files: string[]) => Promise<Set<string> | null>
+
+export const lsofProbe: OpenFileProbe = files => new Promise(resolve => {
+  execFile('lsof', ['-w', '-Fn', '--', ...files], { timeout: PROBE_TIMEOUT_MS }, (error, stdout, stderr) => {
+    // lsof exits 1 when any named file is not open, which is a normal answer
+    if (error && !(error.code === 1 && !stderr)) return resolve(null)
+    resolve(new Set(stdout.split('\n').filter(l => l.startsWith('n')).map(l => l.slice(1))))
+  })
+})
+
+/** The terminal CLI, the desktop app and the IDE: same layout under ~/.gemini. */
+const AGY_BRAINS = ['antigravity-cli', 'antigravity', 'antigravity-ide']
+  .map(app => path.join(os.homedir(), '.gemini', app, 'brain'))
+
+const TERMINAL_APP = 'antigravity-cli/'
+
+/** <app>/presence/<id>.lock: survives a symlinked home, unlike the whole path */
+const lockKey = (file: string) => file.split(path.sep).slice(-3).join('/')
+
+/** Reads <brain>/<id>/.system_generated/logs/transcript_full.jsonl of every Antigravity app. */
 export class AgySource implements ExternalSource {
   private cache = new Map<string, { version: string; run: AgyRun | null }>()
-  /** Sub-agent id → who started it and with what task, from the parent's transcript. */
+  /** Sub-agent → who started it and with what task, from the parent's transcript. Keyed per brain. */
   private parents = new Map<string, { parentId: string; title: string }>()
+  /** Transcripts seen moving: only these may stay once they are older than the cut-off */
+  private active = new Set<string>()
+  /* A running agy holds presence/<id>.lock open. The file itself outlives the
+   * process, so only an open handle counts. An app without that folder never
+   * reports anything open. */
+  private open = new Set<string>()
+  /** Lock files the last answer covered */
+  private probed = new Set<string>()
+  /** Conversations whose process exited, with the transcript version seen then */
+  private closed = new Map<string, string>()
+  private probing = false
+  private probedAt = 0
 
-  constructor(private readonly brain = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain')) {}
+  constructor(
+    private readonly brains: string | string[] = AGY_BRAINS,
+    private readonly probe: OpenFileProbe = lsofProbe,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  private transcript(brain: string, id: string): string {
+    return path.join(brain, id, '.system_generated', 'logs', 'transcript_full.jsonl')
+  }
+
+  private version(file: string): string {
+    try { const st = fs.statSync(file); return `${st.size}:${st.mtimeMs}` } catch { return '' }
+  }
+
+  /** Ask in the background which locks are held; returns the locks not answered for yet. */
+  private refreshOpen(brains: string[]): Set<string> {
+    const locks: string[] = []
+    for (const brain of brains) {
+      const dir = path.join(brain, '..', 'presence')
+      try {
+        for (const f of fs.readdirSync(dir)) if (f.endsWith('.lock')) locks.push(path.join(dir, f))
+      } catch { /* no presence store */ }
+    }
+    const unknown = locks.filter(f => !this.probed.has(lockKey(f)))
+    if (locks.length && !this.probing && (unknown.length || this.now() - this.probedAt >= PROBE_EVERY_MS)) {
+      this.probing = true
+      void this.probe(locks).catch(() => null).then(found => {
+        this.probing = false
+        this.probedAt = this.now()
+        this.probed = new Set(locks.map(lockKey))
+        const open = new Set([...found ?? []].map(lockKey))
+        if (!found) this.closed.clear()
+        else for (const lock of locks) {
+          const key = lockKey(lock)
+          if (open.has(key)) this.closed.delete(key)
+          else if (this.open.has(key)) {
+            const brain = path.join(path.dirname(path.dirname(lock)), 'brain')
+            this.closed.set(key, this.version(this.transcript(brain, path.basename(lock, '.lock'))))
+          }
+        }
+        this.open = open
+      })
+    }
+    return new Set(unknown.map(lockKey))
+  }
 
   read(since: number): ExternalRun[] {
-    let ids: string[]
-    try { ids = fs.readdirSync(this.brain) } catch { return [] }
-    const runs: AgyRun[] = []
-    for (const id of ids) {
-      const file = path.join(this.brain, id, '.system_generated', 'logs', 'transcript_full.jsonl')
-      let st: fs.Stats
-      try { st = fs.statSync(file) } catch { continue }
-      if (st.mtimeMs < since) { this.cache.delete(id); continue }
-      const version = `${st.size}:${st.mtimeMs}`
-      let hit = this.cache.get(id)
-      if (hit?.version !== version) {
-        hit = { version, run: parseAgy(id, fs.readFileSync(file, 'utf-8'), st.mtimeMs) }
-        this.cache.set(id, hit)
-        for (const c of hit.run?.children ?? []) this.parents.set(c.id, { parentId: id, title: c.title })
+    const brains = [this.brains].flat()
+    const pending = this.refreshOpen(brains)
+    const found = new Map<string, AgyRun>()
+    for (const brain of brains) {
+      let ids: string[]
+      try { ids = fs.readdirSync(brain) } catch { continue }
+      const runs: AgyRun[] = []
+      for (const id of ids) {
+        const key = lockKey(path.join(brain, '..', 'presence', `${id}.lock`))
+        // A moment later it is known whether it is held open
+        if (pending.has(key)) continue
+        const file = this.transcript(brain, id)
+        const open = this.open.has(key)
+        let st: fs.Stats
+        try { st = fs.statSync(file) } catch { continue }
+        const version = `${st.size}:${st.mtimeMs}`
+        // Written to again since the exit: the old verdict no longer applies
+        if (this.closed.has(key) && this.closed.get(key) !== version) this.closed.delete(key)
+        // An agy left open in a terminal is listed however long it has been quiet.
+        // The apps may hold old conversations open, so there only recent ones are.
+        if (st.mtimeMs >= since || (open && key.startsWith(TERMINAL_APP))) this.active.add(file)
+        else if (!this.active.has(file) || (!open && !this.closed.has(key))) { this.cache.delete(file); continue }
+        let hit = this.cache.get(file)
+        if (hit?.version !== version) {
+          hit = { version, run: parseAgy(id, fs.readFileSync(file, 'utf-8'), st.mtimeMs) }
+          this.cache.set(file, hit)
+          for (const c of hit.run?.children ?? []) this.parents.set(`${brain}\n${c.id}`, { parentId: id, title: c.title })
+        }
+        if (hit?.run) runs.push({ ...hit.run, live: open ? true : this.closed.has(key) ? false : undefined })
       }
-      if (hit?.run) runs.push(hit.run)
-    }
-    for (const run of runs) {
-      const p = this.parents.get(run.id)
-      if (p) { run.parentId = p.parentId; run.title = p.title || run.title }
+      for (const run of runs) {
+        const p = this.parents.get(`${brain}\n${run.id}`)
+        if (p) { run.parentId = p.parentId; run.title = p.title || run.title }
+        // A conversation copied between apps: the copy written last is the one in use
+        if (run.updatedAt > (found.get(run.id)?.updatedAt ?? -Infinity)) found.set(run.id, run)
+      }
     }
     const depth = (id: string, n = 0): number => {
-      const p = this.parents.get(id)
-      return p && n < 20 ? depth(p.parentId, n + 1) : n
+      const parent = found.get(id)?.parentId
+      return parent && n < 20 ? depth(parent, n + 1) : n
     }
-    return runs.sort((a, b) => depth(a.id) - depth(b.id) || a.createdAt - b.createdAt)
+    return [...found.values()].sort((a, b) => depth(a.id) - depth(b.id) || a.createdAt - b.createdAt)
   }
 
   dispose(): void { this.cache.clear(); this.parents.clear() }
 }
 
 export interface AgyRun extends ExternalRun { children: { id: string; title: string }[] }
+
+/** Voice turns wrap the words in instructions and a transcript: keep what the user said. */
+function spokenWords(request: string): string {
+  const text = request.replace(/<voice_instructions>[\s\S]*?<\/voice_instructions>/g, '').trim()
+  const typed = text.replace(/<talker_agent_context>[\s\S]*?<\/talker_agent_context>/g, '').trim()
+  return typed || [...text.matchAll(/\buser: "(.*)"/g)].map(m => m[1]).join(' ') || text
+}
 
 export function parseAgy(id: string, text: string, mtimeMs: number): AgyRun | null {
   const records: AgyRecord[] = []
@@ -465,7 +590,7 @@ export function parseAgy(id: string, text: string, mtimeMs: number): AgyRun | nu
     const key = `${id}:${r.step_index ?? i}`
     const content = str(r.content)
     if (r.type === 'USER_INPUT') {
-      const request = (/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content)?.[1] ?? content).trim()
+      const request = spokenWords((/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content)?.[1] ?? content).trim())
       title ||= request.split('\n')[0]
       steps.push({ key, kind: 'message', role: 'user', text: request })
       finished = false

@@ -124,6 +124,21 @@ export function parseTaskNotification(text: string): { toolUseId: string; status
   }
 }
 
+/** The task-notification a transcript line carries, if any. When the task stops
+ *  while the parent is mid-turn, Claude Code records it as a `queue-operation`
+ *  and an `attachment` line instead of a user entry. */
+function lineTaskNotification(entry: Record<string, unknown>): ReturnType<typeof parseTaskNotification> {
+  let text: unknown
+  if (entry.type === 'user' && isRecord(entry.message)) {
+    text = userContentText(entry.message.content as TranscriptEntry['message']['content'])
+  } else if (entry.type === 'queue-operation') {
+    text = entry.content
+  } else if (entry.type === 'attachment' && isRecord(entry.attachment)) {
+    text = entry.attachment.prompt
+  }
+  return typeof text === 'string' ? parseTaskNotification(text.trim()) : null
+}
+
 export class TranscriptParser {
   /** Per-subagent dedup state for inline progress events, keyed by parentToolUseID */
   private inlineSubagentState = new Map<string, {
@@ -179,6 +194,12 @@ export class TranscriptParser {
       return
     }
 
+    // A background task finished. Only Agent/Task launches we're tracking are
+    // acted on; background Bash and other tasks send the same block. The text
+    // itself is still filtered below as system-injected content.
+    const notification = lineTaskNotification(parsed)
+    if (notification) { this.handleTaskNotification(notification, sessionId) }
+
     // Only process actual conversation entries (user/assistant turns)
     if (parsed.type !== 'user' && parsed.type !== 'assistant') {
       return
@@ -193,14 +214,6 @@ export class TranscriptParser {
       type: parsed.type as string,
       uuid: parsed.uuid as string | undefined,
       message: msg,
-    }
-
-    // A background task finished. Only Agent/Task launches we're tracking are
-    // acted on; background Bash and other tasks send the same block. The text
-    // itself is still filtered below as system-injected content.
-    if (entry.type === 'user') {
-      const notification = parseTaskNotification(userContentText(msg.content))
-      if (notification) { this.handleTaskNotification(notification, sessionId) }
     }
 
     // Try to set session label from first user message (for live events after session start)
@@ -601,10 +614,8 @@ export class TranscriptParser {
           const entry = JSON.parse(line.trim()) as TranscriptEntry & { toolUseResult?: unknown }
           // Track background subagents still running at attach time, so the
           // <task-notification> that arrives later can complete them.
-          if (entry.type === 'user' && entry.message) {
-            const notification = parseTaskNotification(userContentText(entry.message.content))
-            if (notification) { this.backgroundSubagents.delete(notification.toolUseId) }
-          }
+          const notification = lineTaskNotification(entry as unknown as Record<string, unknown>)
+          if (notification) { this.backgroundSubagents.delete(notification.toolUseId) }
           // Build dedup sets for tool_use blocks and messages + accumulate token counts
           const isUser = entry.message?.role === 'user' || entry.message?.role === 'human'
           if (entry.message && Array.isArray(entry.message.content)) {

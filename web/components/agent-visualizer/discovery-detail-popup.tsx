@@ -1,5 +1,6 @@
 'use client'
 
+import { unscoped } from '@/lib/all-sessions'
 import { POPUP } from '@/lib/agent-types'
 import { COLORS, getDiscoveryTypeColor } from '@/lib/colors'
 import { PanelHeader, DetailPopup } from './shared-ui'
@@ -61,7 +62,7 @@ export function DiscoveryDetailPopup({ discovery, position, onClose }: Discovery
 
       {/* Agent attribution */}
       <div className="mt-1.5 text-[9px] font-mono" style={{ color: COLORS.textMuted }}>
-        agent: {discovery.agentId}
+        agent: {unscoped(discovery.agentId)}
       </div>
     </DetailPopup>
   )

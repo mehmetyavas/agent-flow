@@ -1,9 +1,11 @@
 import type { SimulationState } from './types'
+import { isFinished, keptAgents } from '@/lib/finished-agents'
+import { separateBubbles } from './separate-teams'
 import {
   TOOL_MIN_DISPLAY_S, TOOL_MAX_RUNNING_S,
   DISCOVERY_HOLD_S, DISCOVERY_LERP_SPEED,
   BUBBLE_VISIBLE_S, MOCK_END_BUFFER_S,
-  ANIM_SPEED,
+  ANIM_SPEED, FINISHED,
 } from '@/lib/canvas-constants'
 
 export interface AnimateOptions {
@@ -14,6 +16,7 @@ export interface AnimateOptions {
 
 function animateAgents(agents: SimulationState['agents'], deltaTime: number, currentTime: number): SimulationState['agents'] {
   let newAgents = agents
+  const kept = keptAgents(agents)
   for (const [id, agent] of agents) {
     let updated = false
     let opacity = agent.opacity
@@ -23,14 +26,25 @@ function animateAgents(agents: SimulationState['agents'], deltaTime: number, cur
 
     if (agent.state !== 'complete' && opacity < 1) { opacity = Math.min(1, opacity + deltaTime * ANIM_SPEED.agentFadeIn); updated = true }
     if (agent.state !== 'complete' && scale < 1) { scale = Math.min(1, scale + deltaTime * ANIM_SPEED.agentScaleIn); updated = true }
-    if (agent.state === 'complete' && !agent.isMain) {
-      if (opacity > 0) { opacity = Math.max(0, opacity - deltaTime * ANIM_SPEED.agentFadeOut); updated = true }
+    if (isFinished(agent)) {
+      const floor = kept.has(id) ? FINISHED.opacity : 0
+      if (opacity > floor) { opacity = Math.max(floor, opacity - deltaTime * ANIM_SPEED.agentFadeOut); updated = true }
+      else if (opacity < floor) { opacity = Math.min(floor, opacity + deltaTime * ANIM_SPEED.agentFadeIn); updated = true }
       if (scale > 0.8) { scale = Math.max(0.8, scale - deltaTime * ANIM_SPEED.agentScaleOut); updated = true }
+      else if (scale < 0.8) { scale = Math.min(0.8, scale + deltaTime * ANIM_SPEED.agentScaleIn); updated = true }
+    }
+    if (agent.state === 'complete' && agent.isMain && opacity !== FINISHED.mainOpacity) {
+      const step = deltaTime * ANIM_SPEED.agentFadeOut
+      opacity = opacity < FINISHED.mainOpacity ? Math.min(FINISHED.mainOpacity, opacity + step) : Math.max(FINISHED.mainOpacity, opacity - step)
+      scale = 1
+      updated = true
     }
     if (agent.state !== 'complete') { timeAlive += deltaTime; updated = true }
     // Prune expired message bubbles
     if (messageBubbles.length > 0) {
-      const pruned = messageBubbles.filter(b => currentTime - b.time <= BUBBLE_VISIBLE_S)
+      // Once dimmed, a finished agent keeps only its node, label and arrow
+      const dimmed = isFinished(agent) && opacity <= FINISHED.opacity
+      const pruned = dimmed ? [] : messageBubbles.filter(b => currentTime - b.time <= BUBBLE_VISIBLE_S)
       if (pruned.length !== messageBubbles.length) { messageBubbles = pruned; updated = true }
     }
     if (updated) {
@@ -162,16 +176,16 @@ export function computeNextFrame(prev: SimulationState, deltaTime: number, newTi
       const { agents: newAgents, toolCalls: newToolCalls, edges: filteredEdges } =
         cleanupFaded(newAgentsRaw, newToolCallsRaw, newEdgesRaw, currentState.agents, currentState.toolCalls)
 
-      const newDiscoveries = animateDiscoveries(currentState.discoveries, deltaTime, newTime)
+      const apart = separateBubbles(newAgents, newToolCalls, animateDiscoveries(currentState.discoveries, deltaTime, newTime), deltaTime)
       const newParticles = animateParticles(currentState.particles, deltaTime, currentState.speed)
 
       // Stop playback when mock scenario ends (user can restart manually)
       if (options.useMockData && currentState.eventIndex >= options.mockScenarioLength && newTime > options.mockScenarioEndTime + MOCK_END_BUFFER_S) {
         return {
           ...currentState, currentTime: newTime, eventIndex: currentState.eventIndex,
-          agents: newAgents, toolCalls: newToolCalls,
+          agents: apart.agents, toolCalls: apart.toolCalls,
           particles: newParticles, edges: filteredEdges,
-          discoveries: newDiscoveries,
+          discoveries: apart.discoveries,
           maxTimeReached: maxT,
           isPlaying: false,
         }
@@ -179,9 +193,9 @@ export function computeNextFrame(prev: SimulationState, deltaTime: number, newTi
 
       return {
         ...currentState, currentTime: newTime, eventIndex: currentState.eventIndex,
-        agents: newAgents, toolCalls: newToolCalls,
+        agents: apart.agents, toolCalls: apart.toolCalls,
         particles: newParticles, edges: filteredEdges,
-        discoveries: newDiscoveries,
+        discoveries: apart.discoveries,
         maxTimeReached: maxT,
       }
 }

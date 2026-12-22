@@ -4,13 +4,17 @@ import { drawHexagon } from './draw-misc'
 import { alphaHex } from '@/lib/utils'
 
 export interface VisualEffect {
-  type: 'spawn' | 'complete' | 'shatter'
+  type: 'spawn' | 'complete' | 'shatter' | 'notice'
   x: number
   y: number
   color: string
   age: number
   duration: number
   particles?: Array<{ angle: number; speed: number; size: number }>
+  /** 'notice' only: a message travelling from one agent to another (draw-notices.ts) */
+  fromId?: string
+  toId?: string
+  text?: string
 }
 
 export function drawEffects(ctx: CanvasRenderingContext2D, effects: VisualEffect[]) {

@@ -19,6 +19,7 @@ import { OpenFileProvider } from "./tool-content-renderer"
 import { stopPropagationHandlers } from "./shared-ui"
 import { TimelineEvent, TIMING } from "@/lib/agent-types"
 import { COLORS } from "@/lib/colors"
+import { ALL_SESSIONS } from "@/lib/all-sessions"
 
 import { MOCK_DURATION } from "@/lib/mock-scenario"
 import { MessageFeedPanel } from "./message-feed-panel"
@@ -87,24 +88,37 @@ export function AgentVisualizer() {
     return () => clearTimeout(timer)
   }, [play])
 
+  // Timeline events — incremental: only processes new conversation messages
+  const timelineCacheRef = useRef<{
+    counts: Map<string, number>
+    events: TimelineEvent[]
+    idCounter: number
+  }>({ counts: new Map(), events: [], idCounter: 0 })
+
   // Per-session state cache: save/restore simulation state on tab switch
   // so sessions stay up to date and switching is instant.
   // useLayoutEffect ensures restart happens synchronously before any animation
   // frame can consume and discard events from pendingEventsRef.
   const sessionCacheRef = useRef<Map<string, { snapshot: ReturnType<typeof saveSnapshot>; eventCount: number }>>(new Map())
   const prevSelectedRef = useRef<string | null>(null)
+  const sharedVersionRef = useRef(0)
   useLayoutEffect(() => {
+    const sharedChanged = sharedVersionRef.current !== bridge.sharedViewVersion
+    sharedVersionRef.current = bridge.sharedViewVersion
     if (bridge.selectedSessionId === null && prevSelectedRef.current !== null) {
       // Bridge reset (panel reopened / relay restarted): cached snapshots are stale
       sessionCacheRef.current.clear()
       prevSelectedRef.current = null
       return
     }
-    if (bridge.selectedSessionId && bridge.selectedSessionId !== prevSelectedRef.current) {
+    if (bridge.selectedSessionId && (bridge.selectedSessionId !== prevSelectedRef.current
+      || (sharedChanged && bridge.selectedSessionId === ALL_SESSIONS))) {
       // Review/scrub state is per-component, not per-session: the incoming tab is restored live
+      timelineCacheRef.current = { counts: new Map(), events: [], idCounter: 0 }
       setIsReviewing(false)
       // Save outgoing session state (if any)
-      if (prevSelectedRef.current !== null) {
+      // The shared view is always rebuilt from the sessions' own histories
+      if (prevSelectedRef.current !== null && prevSelectedRef.current !== ALL_SESSIONS) {
         sessionCacheRef.current.set(prevSelectedRef.current, {
           snapshot: saveSnapshot(),
           eventCount: bridge.getSessionEventCount(prevSelectedRef.current),
@@ -125,14 +139,7 @@ export function AgentVisualizer() {
 
       prevSelectedRef.current = bridge.selectedSessionId
     }
-  }, [bridge.selectedSessionId, restart, bridge.flushSessionEvents, saveSnapshot, restoreSnapshot, bridge.getSessionEventCount])
-
-  // Timeline events — incremental: only processes new conversation messages
-  const timelineCacheRef = useRef<{
-    counts: Map<string, number>
-    events: TimelineEvent[]
-    idCounter: number
-  }>({ counts: new Map(), events: [], idCounter: 0 })
+  }, [bridge.selectedSessionId, restart, bridge.flushSessionEvents, saveSnapshot, restoreSnapshot, bridge.getSessionEventCount, bridge.sharedViewVersion])
 
   const timelineEvents = useMemo((): TimelineEvent[] => {
     const cache = timelineCacheRef.current

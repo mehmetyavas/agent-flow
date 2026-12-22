@@ -1,5 +1,5 @@
 import { COLORS } from '@/lib/colors'
-import { TOOL_DEDUP_WINDOW_S } from '@/lib/canvas-constants'
+import { LATE_EVENT_S, TOOL_DEDUP_WINDOW_S } from '@/lib/canvas-constants'
 import type { ToolCallNode } from '@/lib/agent-types'
 import { pushTimelineBlock, type ProcessEventContext, type MutableEventState } from './process-event'
 import { appendConversation, asString, asBoolean, LABEL_LEN_PARTICLE, LABEL_LEN_TIMELINE } from './types'
@@ -45,9 +45,12 @@ export function handleToolCallStart(
     }
     if (isDuplicate) return
 
+    // The hand-back call of a finished agent is read just after its completion;
+    // a tool call later than that means the agent was resumed.
+    const isLate = agent.state === 'complete' && currentTime - (agent.completeTime ?? 0) < LATE_EVENT_S
     state.agents.set(agentName, {
       ...agent,
-      state: 'tool_calling',
+      ...(isLate ? {} : { state: 'tool_calling' as const, outcome: undefined }),
       currentTool: toolName,
       toolCalls: agent.toolCalls + 1
     })
@@ -127,7 +130,8 @@ export function handleToolCallEnd(
   if (agent) {
     state.agents.set(agentName, {
       ...agent,
-      state: isError ? 'error' : 'thinking',
+      // A stopped agent's last result can arrive after its completion
+      state: agent.state === 'complete' ? 'complete' : isError ? 'error' : 'thinking',
       currentTool: undefined,
       tokensUsed: agent.tokensUsed + (tokenCost ?? 0),
     })

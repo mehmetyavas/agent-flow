@@ -130,6 +130,22 @@ describe('background subagents (#92)', () => {
     assert.equal(ofType(events, 'message').length, 0)
   })
 
+  it('completes it when the notification is queued while the parent is mid-turn', () => {
+    const text = taskNotification('toolu_1', 'killed', 'Stopped').message.content
+    const lines = [
+      { type: 'queue-operation', operation: 'enqueue', content: text },
+      { type: 'attachment', attachment: { type: 'queued_command', prompt: text } },
+    ]
+    for (const order of [lines, [lines[1]], [lines[0]]]) {
+      const { events, feed } = setup()
+      feed(agentToolUse('toolu_1', 'Find callers'))
+      feed(agentToolResult('toolu_1', asyncLaunch()))
+      for (const line of order) { feed(line) }
+      assert.equal(ofType(events, 'agent_complete').length, 1)
+      assert.equal(ofType(events, 'subagent_return')[0].payload.summary, '[killed] Stopped')
+    }
+  })
+
   it('marks non-completed statuses in the return summary', () => {
     const { events, feed } = setup()
     feed(agentToolUse('toolu_1', 'Find callers'))

@@ -108,6 +108,8 @@ export interface ForceNode extends SimulationNodeDatum {
 
 export interface ForceLink extends SimulationLinkDatum<ForceNode> {
   id: string
+  /** Link between two members of the same team */
+  team?: boolean
 }
 
 export interface UseAgentSimulationOptions {

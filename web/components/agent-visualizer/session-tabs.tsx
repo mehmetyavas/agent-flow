@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useCallback } from 'react'
 import { COLORS } from '@/lib/colors'
+import { ALL_SESSIONS } from '@/lib/all-sessions'
 import type { SessionInfo } from '@/lib/vscode-bridge'
 
 interface SessionTabsProps {
@@ -35,6 +36,21 @@ export function SessionTabs({
 
   return (
     <div className="flex gap-1">
+      <button
+        ref={(el) => setButtonRef(ALL_SESSIONS, el)}
+        onClick={() => onSelectSession(ALL_SESSIONS)}
+        aria-pressed={selectedSessionId === ALL_SESSIONS}
+        className="px-1.5 py-0.5 rounded transition-all"
+        style={{
+          flexShrink: 0,
+          whiteSpace: 'nowrap',
+          background: selectedSessionId === ALL_SESSIONS ? COLORS.tabSelectedBg : COLORS.tabInactiveBg,
+          border: `1px solid ${selectedSessionId === ALL_SESSIONS ? COLORS.tabSelectedBorder : COLORS.tabInactiveBorder}`,
+          color: selectedSessionId === ALL_SESSIONS ? COLORS.holoBright : COLORS.textMuted,
+        }}
+      >
+        Hepsi ({sessions.length})
+      </button>
       {sessions.map(session => {
         const isSelected = session.id === selectedSessionId
         const isActive = session.status === 'active'

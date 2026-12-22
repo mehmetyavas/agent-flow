@@ -4,7 +4,9 @@ import {
   emptyContextBreakdown,
 } from '@/lib/agent-types'
 import { COLORS } from '@/lib/colors'
-import { AGENT_SPAWN_DISTANCE } from '@/lib/canvas-constants'
+import { AGENT_SPAWN_DISTANCE, MAIN_SPAWN_GAP, TEAM } from '@/lib/canvas-constants'
+import { teamKey } from '@/lib/teams'
+import { unscoped } from '@/lib/all-sessions'
 import { withTimelineModel } from '@/lib/timeline-models'
 import { pushTimelineBlock, type ProcessEventContext, type MutableEventState } from './process-event'
 import { edgeId, asString, asBoolean } from './types'
@@ -29,6 +31,7 @@ export function handleAgentSpawn(
     state.agents.set(name, {
       ...existing,
       state: 'idle',
+      outcome: undefined,
       ...(task ? { task } : {}),
       ...(model ? { model, tokensMax: ctx.getContextWindowSize(model) } : {}),
       ...(runtime ? { runtime } : {}),
@@ -37,7 +40,13 @@ export function handleAgentSpawn(
     return
   }
 
+  const displayName = asString(payload.displayName) || unscoped(name)
+
   let x = 0, y = 0
+  // Another session's agents are on screen: start beside them
+  if (isMain && state.agents.size > 0) {
+    x = Math.max(...[...state.agents.values()].map(a => a.x)) + MAIN_SPAWN_GAP
+  }
   if (parentId) {
     const parent = state.agents.get(parentId)
     if (parent) {
@@ -72,11 +81,21 @@ export function handleAgentSpawn(
 
       x = parent.x + Math.cos(angle) * AGENT_SPAWN_DISTANCE
       y = parent.y + Math.sin(angle) * AGENT_SPAWN_DISTANCE
+
+      // Join teammates already on screen rather than crossing the graph to them
+      const key = teamKey({ id: name, parentId })
+      const mates = key ? [...state.agents.values()].filter(a => teamKey(a) === key) : []
+      if (mates.length > 0) {
+        const last = mates[mates.length - 1]
+        const out = Math.atan2(last.y - parent.y, last.x - parent.x) + (mates.length % 2 ? 0.9 : -0.9)
+        x = last.x + Math.cos(out) * TEAM.memberDistance
+        y = last.y + Math.sin(out) * TEAM.memberDistance
+      }
     }
   }
 
   const agent: Agent = {
-    id: name, name, state: 'idle',
+    id: name, name: displayName, state: 'idle',
     parentId: parentId || null,
     tokensUsed: 0, tokensMax: ctx.getContextWindowSize(model),
     contextBreakdown: emptyContextBreakdown(),
@@ -102,7 +121,7 @@ export function handleAgentSpawn(
   const timelineEntry: TimelineEntry = {
     id: `timeline-${name}`,
     agentId: name,
-    agentName: name,
+    agentName: displayName,
     startTime: currentTime,
     blocks: [],
     ...(previousModels ? { models: previousModels } : {}),
@@ -177,13 +196,30 @@ export function handlePermissionRequested(
   }
 }
 
+/** A session was renamed; its main agent carries the name in the shared view */
+export function handleAgentLabel(
+  payload: Record<string, unknown>,
+  state: MutableEventState,
+): void {
+  const id = asString(payload.name)
+  const label = asString(payload.label)
+  const agent = state.agents.get(id)
+  if (!agent || !label || agent.name === label) return
+  state.agents.set(id, { ...agent, name: label })
+  const entry = state.timelineEntries.get(id)
+  if (entry) state.timelineEntries.set(id, { ...entry, agentName: label })
+}
+
 export function handleAgentIdle(
   payload: Record<string, unknown>,
   state: MutableEventState,
 ): void {
   const idleName = asString(payload.name)
   const idleAgent = state.agents.get(idleName)
-  if (idleAgent && (idleAgent.state === 'tool_calling' || idleAgent.state === 'waiting_permission')) {
+  // `waiting`: the turn is over and the session sits open for the next message
+  if (payload.waiting && idleAgent && idleAgent.state !== 'complete') {
+    state.agents.set(idleName, { ...idleAgent, state: 'idle', currentTool: undefined })
+  } else if (idleAgent && (idleAgent.state === 'tool_calling' || idleAgent.state === 'waiting_permission')) {
     state.agents.set(idleName, { ...idleAgent, state: 'thinking', currentTool: undefined })
   }
 }

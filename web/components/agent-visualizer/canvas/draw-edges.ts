@@ -1,5 +1,7 @@
 import { Agent, ToolCallNode, Particle, Edge, BEAM, ANIM } from '@/lib/agent-types'
 import { COLORS } from '@/lib/colors'
+import { teamedIds } from '@/lib/teams'
+import { isFinished } from '@/lib/finished-agents'
 import { alphaHex } from '@/lib/utils'
 import { MIN_VISIBLE_OPACITY } from '@/lib/canvas-constants'
 
@@ -106,7 +108,13 @@ export function drawEdges(
   activeEdgeIds: Set<string>,
   time: number,
 ) {
+  const teamed = teamedIds(agents)
   for (const edge of edges) {
+    // Team members hang off their bubble, which has its own beam (draw-teams.ts)
+    const child = edge.type === 'parent-child' ? agents.get(edge.to) : undefined
+    if (child && teamed.has(child.id)) continue
+    const dim = child && isFinished(child) ? child.opacity : 1
+
     const fromAgent = agents.get(edge.from)
     if (!fromAgent || fromAgent.opacity < MIN_VISIBLE_OPACITY) continue
 
@@ -130,12 +138,12 @@ export function drawEdges(
 
     // Tapered beam: wider at source, thin at destination
     drawTaperedBezier(ctx, fromX, fromY, cp1x, cp1y, cp2x, cp2y, toX, toY,
-      bw.startW, bw.endW, beamColor, baseAlpha * pulsing)
+      bw.startW, bw.endW, beamColor, baseAlpha * pulsing * dim)
 
     // Active glow beam (wider, dimmer)
     if (hasActiveParticles) {
       drawTaperedBezier(ctx, fromX, fromY, cp1x, cp1y, cp2x, cp2y, toX, toY,
-        bw.startW + BEAM.glowExtra.startW, bw.endW + BEAM.glowExtra.endW, beamColor, BEAM.glowExtra.alpha)
+        bw.startW + BEAM.glowExtra.startW, bw.endW + BEAM.glowExtra.endW, beamColor, BEAM.glowExtra.alpha * dim)
     }
 
     ctx.restore()

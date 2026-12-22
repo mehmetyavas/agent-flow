@@ -142,6 +142,55 @@ export const FORCE = {
   velocityDecay: 0.4,
 } as const
 
+// ─── Finish messages (child → parent) ───────────────────────────────────────
+
+export const NOTICE = {
+  /** Seconds the message takes to reach the parent */
+  travelS: 1.2,
+  /** Total time on screen */
+  duration: 5,
+  fadeS: 0.6,
+  /** Distance from the parent's center where messages stop */
+  parentGap: 75,
+  height: 24,
+  stackGap: 6,
+} as const
+
+/** Trailing transcript lines read this soon after an agent finished do not revive it */
+export const LATE_EVENT_S = 3
+
+// ─── Team bubbles ───────────────────────────────────────────────────────────
+
+/** Distance at which a further session's main agent appears in the shared view */
+export const MAIN_SPAWN_GAP = 700
+
+export const FINISHED = {
+  /** Opacity of a finished sub-agent that stays on screen */
+  opacity: 0.25,
+  /** Opacity of a finished orchestrator */
+  mainOpacity: 0.5,
+  /** How many of the latest finished sub-agents stay, per orchestrator */
+  keepPerSession: 20,
+} as const
+
+export const TEAM = {
+  padding: 60,
+  memberDistance: 280,
+  /** Gap kept between a bubble and agents outside the team */
+  outsideGap: 90,
+  fillAlpha: 0.05,
+  activeStrokeAlpha: 0.55,
+  idleStrokeAlpha: 0.25,
+  linkAlpha: 0.4,
+  arrowSize: 10,
+  /** Title above the bubble: gap to the circle and approximate text metrics for hit tests */
+  titleGap: 8,
+  titleHeight: 16,
+  titleCharWidth: 8.4,
+  /** Room for a task name above a small bubble */
+  titleMinWidth: 460,
+} as const
+
 // ─── Tool slot placement config ─────────────────────────────────────────────
 
 export const TOOL_SLOT = {

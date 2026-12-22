@@ -9,7 +9,10 @@ import {
   type TimelineEntry,
 } from '@/lib/agent-types'
 import { MOCK_SCENARIO } from '@/lib/mock-scenario'
-import { TOOL_CARD_W, TOOL_CARD_H, FORCE, TOOL_SLOT, BUBBLE_VISIBLE_S, MODEL_FAMILY_CONTEXT, DEFAULT_CONTEXT_SIZE, FALLBACK_CONTEXT_SIZE, ANIM_SPEED } from '@/lib/canvas-constants'
+import { TOOL_CARD_W, TOOL_CARD_H, FORCE, TOOL_SLOT, BUBBLE_VISIBLE_S, MODEL_FAMILY_CONTEXT, DEFAULT_CONTEXT_SIZE, FALLBACK_CONTEXT_SIZE, ANIM_SPEED, TEAM } from '@/lib/canvas-constants'
+import { groupTeams } from '@/lib/teams'
+import { sessionGroups } from '@/lib/all-sessions'
+import { separateTeams } from './simulation/separate-teams'
 import { forceSimulation, forceLink, forceManyBody, forceCenter, forceCollide, type Simulation } from 'd3-force'
 
 import type { SimulationState, ForceNode, ForceLink, UseAgentSimulationOptions } from './simulation/types'
@@ -42,6 +45,7 @@ export function useAgentSimulation(options: UseAgentSimulationOptions = {}) {
   const animationRef = useRef<number>(0)
   const lastTimeRef = useRef<number>(0)
   const forceSimRef = useRef<Simulation<ForceNode, ForceLink> | null>(null)
+  const teamsRef = useRef<Set<string>[]>([])
   const blockIdCounter = useRef(0)
   const skipForceSyncRef = useRef(false)
   const animateRef = useRef<(timestamp: number) => void>(() => {})
@@ -55,7 +59,8 @@ export function useAgentSimulation(options: UseAgentSimulationOptions = {}) {
       .force('charge', forceManyBody().strength(FORCE.chargeStrength))
       .force('center', forceCenter(0, 0).strength(FORCE.centerStrength))
       .force('collide', forceCollide(FORCE.collideRadius))
-      .force('link', forceLink<ForceNode, ForceLink>([]).id(d => d.id).distance(FORCE.linkDistance).strength(FORCE.linkStrength))
+      .force('link', forceLink<ForceNode, ForceLink>([]).id(d => d.id).distance(l => l.team ? TEAM.memberDistance : FORCE.linkDistance).strength(FORCE.linkStrength))
+      .force('teams', () => separateTeams(sim.nodes(), teamsRef.current))
       .alphaDecay(FORCE.alphaDecay)
       .velocityDecay(FORCE.velocityDecay)
       .on('tick', () => {
@@ -95,9 +100,20 @@ export function useAgentSimulation(options: UseAgentSimulationOptions = {}) {
       fy: a.pinned ? a.y : undefined,
     }))
 
+    // Each team hangs off the parent by its first member; the rest link to each other
+    const teams = groupTeams(agents)
+    const followers = new Set(teams.flatMap(t => t.members.slice(1).map(m => m.id)))
     const links: ForceLink[] = edges
-      .filter(e => e.type === 'parent-child')
+      .filter(e => e.type === 'parent-child' && !followers.has(e.to) && agents.has(e.from) && agents.has(e.to))
       .map(e => ({ id: e.id, source: e.from, target: e.to }))
+    for (const { members } of teams) {
+      for (let i = 0; i < members.length; i++) {
+        for (let j = i + 1; j < members.length; j++) {
+          links.push({ id: `team-${members[i].id}-${members[j].id}`, source: members[i].id, target: members[j].id, team: true })
+        }
+      }
+    }
+    teamsRef.current = [...teams.map(t => new Set(t.members.map(m => m.id))), ...sessionGroups(agents.keys())]
 
     sim.nodes(nodes)
     const linkForce = sim.force('link') as ReturnType<typeof forceLink> | undefined

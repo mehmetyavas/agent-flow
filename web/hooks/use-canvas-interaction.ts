@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect, type MutableRefObject } from 'react'
 import { Agent, ToolCallNode, Discovery, ANIM } from '@/lib/agent-types'
 import { CAMERA } from '@/lib/canvas-constants'
+import { findTeamAt, type Team } from '@/lib/teams'
 import {
   findAgentAt as findAgentAtPure,
   findToolCallAt as findToolCallAtPure,
@@ -16,6 +17,18 @@ interface InteractionCallbacks {
   onContextMenu: (e: React.MouseEvent, type: 'agent' | 'edge' | 'canvas', id?: string) => void
   onToolCallClick?: (toolCallId: string | null) => void
   onDiscoveryClick?: (discoveryId: string | null) => void
+}
+
+interface TeamDrag {
+  team: Team
+  /** Canvas-space point where the bubble was grabbed */
+  grabX: number
+  grabY: number
+  /** Member positions when the drag passed the threshold; null while it is still a click */
+  origins: { id: string; x: number; y: number }[] | null
+  /** Offset already applied to the members' tool cards and discoveries */
+  movedX: number
+  movedY: number
 }
 
 interface InteractionOptions {
@@ -45,7 +58,7 @@ export function useCanvasInteraction({
 }: InteractionOptions) {
   const [isDragging, setIsDragging] = useState(false)
   const isDraggingRef = useRef(false)
-  const dragTargetRef = useRef<{ type: 'canvas' | 'agent'; id?: string; startX: number; startY: number } | null>(null)
+  const dragTargetRef = useRef<{ type: 'canvas' | 'agent' | 'team'; id?: string; drag?: TeamDrag; startX: number; startY: number } | null>(null)
   isDraggingRef.current = isDragging
 
   // Floaty agent drag
@@ -73,6 +86,36 @@ export function useCanvasInteraction({
     return findDiscoveryAtPure(x, y, drawPropsRef.current.discoveries)
   }, [drawPropsRef])
 
+  /** Team to drag from this point; anything drawn inside the bubble takes priority */
+  const findDraggableTeam = useCallback((x: number, y: number): Team | null => {
+    if (findBubbleAgentAt(x, y) || findToolCallAt(x, y) || findDiscoveryAt(x, y)) return null
+    return findTeamAt(x, y, drawPropsRef.current.agents)
+  }, [findBubbleAgentAt, findToolCallAt, findDiscoveryAt, drawPropsRef])
+
+  /** Move every member (and what belongs to it) by the cursor's offset from the grab point */
+  const moveTeam = useCallback((drag: TeamDrag, x: number, y: number) => {
+    const { agents, toolCalls, discoveries, onAgentDrag } = drawPropsRef.current
+    drag.origins ??= drag.team.members.flatMap(m => {
+      const agent = agents.get(m.id)
+      return agent ? [{ id: m.id, x: agent.x, y: agent.y }] : []
+    })
+    const dx = x - drag.grabX, dy = y - drag.grabY
+    for (const o of drag.origins) onAgentDrag(o.id, o.x + dx, o.y + dy)
+
+    const stepX = dx - drag.movedX, stepY = dy - drag.movedY
+    const ids = new Set(drag.origins.map(o => o.id))
+    for (const tool of toolCalls.values()) {
+      if (ids.has(tool.agentId)) { tool.x += stepX; tool.y += stepY }
+    }
+    for (const disc of discoveries) {
+      if (!ids.has(disc.agentId)) continue
+      disc.x += stepX; disc.y += stepY
+      disc.targetX += stepX; disc.targetY += stepY
+    }
+    drag.movedX = dx
+    drag.movedY = dy
+  }, [drawPropsRef])
+
   // ─── Mouse Handlers ─────────────────────────────────────────────────────
 
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
@@ -84,11 +127,17 @@ export function useCanvasInteraction({
       if (agentId) {
         dragTargetRef.current = { type: 'agent', id: agentId, startX: e.clientX, startY: e.clientY }
       } else {
-        dragTargetRef.current = { type: 'canvas', startX: e.clientX, startY: e.clientY }
-        lastPanPosRef.current = { x: e.clientX, y: e.clientY, time: performance.now() }
+        const team = findDraggableTeam(pos.x, pos.y)
+        if (team) {
+          const drag = { team, grabX: pos.x, grabY: pos.y, origins: null, movedX: 0, movedY: 0 }
+          dragTargetRef.current = { type: 'team', drag, startX: e.clientX, startY: e.clientY }
+        } else {
+          dragTargetRef.current = { type: 'canvas', startX: e.clientX, startY: e.clientY }
+          lastPanPosRef.current = { x: e.clientX, y: e.clientY, time: performance.now() }
+        }
       }
     }
-  }, [screenToCanvas, findAgentAt, panVelocityRef])
+  }, [screenToCanvas, findAgentAt, findDraggableTeam, panVelocityRef])
 
   const handleMouseMove = useCallback((e: React.MouseEvent) => {
     const pos = screenToCanvas(e.clientX, e.clientY)
@@ -120,9 +169,16 @@ export function useCanvasInteraction({
         if (screenDist > ANIM.dragThresholdPx) {
           dragLerpRef.current = { targetX: pos.x, targetY: pos.y, agentId: dragTarget.id }
         }
+      } else if (dragTarget.drag) {
+        const screenDist = Math.abs(e.clientX - dragTarget.startX) + Math.abs(e.clientY - dragTarget.startY)
+        if (dragTarget.drag.origins || screenDist > ANIM.dragThresholdPx) {
+          // Keep auto-fit from recentering the view once the bubble is dropped
+          userHasNavigatedRef.current = true
+          moveTeam(dragTarget.drag, pos.x, pos.y)
+        }
       }
     }
-  }, [screenToCanvas, findAgentAt, drawPropsRef, userHasNavigatedRef, transformRef, panVelocityRef])
+  }, [screenToCanvas, findAgentAt, moveTeam, drawPropsRef, userHasNavigatedRef, transformRef, panVelocityRef])
 
   const handleMouseUp = useCallback((e: React.MouseEvent) => {
     if (e.button === 2) {
@@ -140,7 +196,8 @@ export function useCanvasInteraction({
     const screenDist = dt_
       ? Math.abs(e.clientX - dt_.startX) + Math.abs(e.clientY - dt_.startY)
       : 0
-    if (screenDist < ANIM.dragThresholdPx) {
+    // A bubble dragged back to where it started is still a drag, not a click
+    if (screenDist < ANIM.dragThresholdPx && !dt_?.drag?.origins) {
       const pos = screenToCanvas(e.clientX, e.clientY)
       const agentId = findAgentAt(pos.x, pos.y)
       const p = drawPropsRef.current

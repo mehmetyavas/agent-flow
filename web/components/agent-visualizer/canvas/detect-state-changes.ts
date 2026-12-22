@@ -1,7 +1,12 @@
-import type { Agent, ToolCallNode } from '@/lib/agent-types'
+import type { Agent, AgentOutcome, ToolCallNode } from '@/lib/agent-types'
 import { FX } from '@/lib/agent-types'
 import { COLORS } from '@/lib/colors'
+import { NOTICE } from '@/lib/canvas-constants'
+import { parseTeam } from '@/lib/teams'
 import type { VisualEffect } from './draw-effects'
+
+const NOTICE_TEXT: Record<AgentOutcome, string> = { done: 'bitti ✓', stopped: 'durduruldu ■', failed: 'hata ✕' }
+const NOTICE_COLOR: Record<AgentOutcome, string> = { done: COLORS.complete, stopped: COLORS.paused, failed: COLORS.error }
 
 /** A semantic state transition detected between frames. */
 export type StateTransition =
@@ -59,6 +64,13 @@ export function detectStateChanges(
         type: 'complete', x: agent.x, y: agent.y,
         color: COLORS.complete, age: 0, duration: FX.completeDuration,
       })
+      if (agent.parentId && agent.outcome) {
+        effects.push({
+          type: 'notice', x: agent.x, y: agent.y, fromId: id, toId: agent.parentId,
+          text: `${parseTeam(agent.name)?.role ?? agent.name}: ${NOTICE_TEXT[agent.outcome]}`,
+          color: NOTICE_COLOR[agent.outcome], age: 0, duration: NOTICE.duration,
+        })
+      }
     }
   }
 

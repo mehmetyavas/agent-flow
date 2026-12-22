@@ -1,4 +1,5 @@
 import type { Agent, ToolCallNode, Discovery } from '@/lib/agent-types'
+import { isFinished } from '@/lib/finished-agents'
 import { NODE } from '@/lib/agent-types'
 import {
   BUBBLE_MAX_W, BUBBLE_GAP,
@@ -16,13 +17,17 @@ export function findAgentAt(
   y: number,
   agents: Map<string, Agent>,
 ): string | null {
+  // Finished agents are drawn behind, so a working one wins an overlap
+  let behind: string | null = null
   for (const [id, agent] of agents) {
     const size = agent.isMain ? NODE.radiusMain : NODE.radiusSub
     const dx = x - agent.x
     const dy = y - agent.y
-    if (dx * dx + dy * dy < size * size) return id
+    if (dx * dx + dy * dy >= size * size) continue
+    if (!isFinished(agent)) return id
+    behind ??= id
   }
-  return null
+  return behind
 }
 
 /**

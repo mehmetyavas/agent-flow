@@ -56,6 +56,17 @@ test('gives an unlinked run its own tab once the grace period is over', () => {
   assert.equal(spawns(t.events)[0].isMain, true)
 })
 
+test('a sub-agent of a run with its own tab shares the clock of that tab', () => {
+  const t = setup()
+  t.runs.push(t.run('solo'))
+  t.advance(9000)
+  t.watcher.poll()
+  t.runs.push(t.run('child02', { parentId: 'solo' }))
+  t.watcher.poll()
+  const times = t.events.filter(e => e.type === 'agent_spawn').map(e => e.time)
+  assert.deepEqual(times, [9, 9])
+})
+
 test('reports each tool state once, completes, and revives when work resumes', () => {
   const t = setup()
   t.watcher.observe(launch('orchestrator', 'opencode run x'))
@@ -181,4 +192,138 @@ test('agy: tool calls stay open until their result, a plain reply finishes the r
   const done = parseAgy('id', lines.join('\n'), 5)!
   assert.equal(done.finished, true)
   assert.equal(done.steps.find(s => s.kind === 'tool')!.output, 'geçti')
+})
+
+/** One agy conversation on disk, its process faked through the probe */
+async function agy() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-flow-agy-'))
+  const logs = path.join(root, 'brain', 'c1', '.system_generated', 'logs')
+  fs.mkdirSync(logs, { recursive: true })
+  fs.mkdirSync(path.join(root, 'presence'))
+  fs.writeFileSync(path.join(root, 'presence', 'c1.lock'), '')
+  let now = Date.now()
+  const created_at = new Date(now - 4000).toISOString()
+  fs.writeFileSync(path.join(logs, 'transcript_full.jsonl'), [
+    { type: 'USER_INPUT', content: 'selam', created_at },
+    { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: 'merhaba' },
+  ].map(r => JSON.stringify(r)).join('\n'))
+  const state = { answer: new Set([path.join(root, 'presence', 'c1.lock')]) as Set<string> | null }
+  const events: AgentEvent[] = []
+  const tabs: string[] = []
+  const source = new AgySource(path.join(root, 'brain'), async () => state.answer, () => now)
+  const watcher = new ExternalAgentsWatcher({
+    emit: e => { events.push(e) },
+    lifecycle: type => { tabs.push(type) },
+    elapsed: () => 0, touch() {},
+  }, [source], () => now)
+  const tick = async (ms = 6000) => {
+    now += ms
+    for (let i = 0; i < 2; i++) { watcher.poll(); await new Promise(r => setImmediate(r)) }
+  }
+  const count = (type: string) => events.filter(e => e.type === type).length
+  return { watcher, state, events, tabs, tick, count, done: () => fs.rmSync(root, { recursive: true, force: true }) }
+}
+
+test('agy: an open session waits idle past the inactivity limit, and ends with its process', async () => {
+  const t = await agy()
+  try {
+    await t.tick(0)
+    await t.tick(20 * 60_000)
+    assert.deepEqual(t.tabs, ['started'])
+    assert.equal(t.count('agent_complete'), 0)
+    assert.equal(t.count('agent_idle'), 1)
+    assert.equal(t.watcher.getActiveSessions()[0].status, 'active')
+    t.state.answer = new Set()
+    await t.tick()
+    await t.tick()
+    assert.deepEqual(t.tabs, ['started', 'ended'])
+    assert.equal(t.count('agent_complete'), 1)
+  } finally { t.done() }
+})
+
+test('agy: a failing probe leaves the reply ending the session', async () => {
+  const t = await agy()
+  try {
+    t.state.answer = null
+    await t.tick(0)
+    assert.deepEqual(t.tabs, ['started', 'ended'])
+    assert.equal(t.count('agent_idle'), 0)
+  } finally { t.done() }
+})
+
+test('agy: a run launched by Claude completes with its reply though its process is still up', async () => {
+  const t = await agy()
+  try {
+    t.watcher.observe(launch('lane', 'agy -p "selam"'))
+    await t.tick(0)
+    assert.equal(spawns(t.events)[0].parent, 'lane')
+    assert.equal(t.count('agent_complete'), 1)
+    assert.equal(t.count('agent_idle'), 0)
+    assert.deepEqual(t.tabs, [])
+  } finally { t.done() }
+})
+
+test('agy: reads every app, keeps their sub-agents apart, lists only recent or seen conversations', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-flow-apps-'))
+  const brains = ['antigravity-cli', 'antigravity', 'antigravity-ide', 'missing'].map(a => path.join(home, a, 'brain'))
+  const write = (app: number, id: string, ...records: object[]) => {
+    const dir = path.join(brains[app], id, '.system_generated', 'logs')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'transcript_full.jsonl')
+    fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join('\n'))
+    return file
+  }
+  const ask = (content: string) => ({ type: 'USER_INPUT', content })
+  try {
+    write(0, 'cli', ask('bir'),
+      { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { Role: 'Kaşif' } }] },
+      { type: 'GENERIC', source: 'MODEL', content: '{ "conversationId": "child" }' })
+    write(0, 'child', ask('alt'))
+    write(1, 'app', ask('iki'))
+    write(2, 'ide', { type: 'CONVERSATION_HISTORY', source: 'SYSTEM' }, ask('üç'))
+    const old = write(1, 'old', ask('eski'))
+    fs.utimesSync(old, 1000, 1000)
+    fs.mkdirSync(path.join(home, 'antigravity', 'presence'))
+    const locks = ['app', 'old'].map(id => path.join(home, 'antigravity', 'presence', `${id}.lock`))
+    for (const l of locks) fs.writeFileSync(l, '')
+    const source = new AgySource(brains, async () => new Set(locks))
+    source.read(Date.now() - 60_000)
+    await new Promise(r => setImmediate(r))
+    const runs = source.read(Date.now() - 60_000)
+    assert.deepEqual(runs.map(r => r.id).sort(), ['app', 'child', 'cli', 'ide'])
+    assert.equal(runs.find(r => r.id === 'child')!.parentId, 'cli')
+    assert.deepEqual(runs.filter(r => r.live).map(r => r.id), ['app'])
+    // Seen moving once: it stays while open, however long it is silent
+    assert.deepEqual(source.read(Date.now() + 60_000).map(r => r.id), ['app'])
+  } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('agy: a terminal session left open is listed however old, a closed one is not', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-'))
+  const app = path.join(home, 'antigravity-cli')
+  fs.mkdirSync(path.join(app, 'presence'), { recursive: true })
+  const locks = ['open', 'shut'].map(id => {
+    const dir = path.join(app, 'brain', id, '.system_generated', 'logs')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'transcript_full.jsonl')
+    fs.writeFileSync(file, JSON.stringify({ type: 'USER_INPUT', content: id }))
+    fs.utimesSync(file, 1000, 1000)
+    const lock = path.join(app, 'presence', `${id}.lock`)
+    fs.writeFileSync(lock, '')
+    return lock
+  })
+  try {
+    const source = new AgySource(path.join(app, 'brain'), async () => new Set([locks[0]]))
+    source.read(Date.now() - 60_000)
+    await new Promise(r => setImmediate(r))
+    assert.deepEqual(source.read(Date.now() - 60_000).map(r => [r.id, r.live]), [['open', true]])
+  } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('agy: a voice turn is named after what the user said', () => {
+  const content = '<USER_REQUEST>\n<voice_instructions>\nWith <talker_agent_context>, a voice talks.\n</voice_instructions>\n'
+    + '<talker_agent_context>\n[t] user: "Selam kanka."\n[t] talker: "Selam!"\n</talker_agent_context>\n</USER_REQUEST>'
+  const run = parseAgy('id', JSON.stringify({ type: 'USER_INPUT', content }), 5)!
+  assert.equal(run.title, 'Selam kanka.')
+  assert.equal(run.steps[0].text, 'Selam kanka.')
 })

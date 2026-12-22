@@ -1,14 +1,16 @@
 import type { SimulationState } from './types'
-import { TOOL_MIN_DISPLAY_S, TOOL_MAX_RUNNING_S, DISCOVERY_HOLD_S, BUBBLE_VISIBLE_S, MIN_VISIBLE_OPACITY } from '@/lib/canvas-constants'
+import { isFinished, keptAgents } from '@/lib/finished-agents'
+import { TOOL_MIN_DISPLAY_S, TOOL_MAX_RUNNING_S, DISCOVERY_HOLD_S, BUBBLE_VISIBLE_S, MIN_VISIBLE_OPACITY, FINISHED } from '@/lib/canvas-constants'
 
 /** Snap visual properties to their analytically correct values at a given time (used during seek) */
 export function snapVisualState(state: SimulationState, targetTime: number): SimulationState {
 
   const newAgents = new Map(state.agents)
+  const kept = keptAgents(state.agents)
   for (const [id, agent] of newAgents) {
-    if (agent.state === 'complete' && !agent.isMain) {
-      // Remove completed sub-agents entirely during seek
-      newAgents.delete(id)
+    if (isFinished(agent)) {
+      if (kept.has(id)) newAgents.set(id, { ...agent, opacity: FINISHED.opacity, scale: 0.8, messageBubbles: [] })
+      else newAgents.delete(id)
       continue
     }
     const snapped = { ...agent }
@@ -18,7 +20,7 @@ export function snapVisualState(state: SimulationState, targetTime: number): Sim
       snapped.timeAlive = targetTime - agent.spawnTime
     } else {
       // Main agent that completed
-      snapped.opacity = 0.5
+      snapped.opacity = FINISHED.mainOpacity
       snapped.scale = 1
     }
     snapped.messageBubbles = agent.messageBubbles.filter(b => targetTime - b.time <= BUBBLE_VISIBLE_S)
