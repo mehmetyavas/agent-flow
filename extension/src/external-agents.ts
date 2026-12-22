@@ -11,10 +11,13 @@ import { execFile } from 'child_process'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import type { AgentEvent, SessionInfo } from './protocol'
+import type { AgentEvent, AgentJob, SessionInfo } from './protocol'
+import { HISTORY_MAX, HISTORY_RESULT_MAX } from './agent-history'
 import {
-  ACTIVE_SESSION_AGE_S, ARGS_MAX, MESSAGE_MAX, ORCHESTRATOR_NAME, PREVIEW_MAX, RESULT_MAX, TASK_MAX,
+  ACTIVE_SESSION_AGE_S, ARGS_MAX, MESSAGE_MAX, ORCHESTRATOR_NAME, PREVIEW_MAX, REPORT_MAX, RESULT_MAX, TASK_MAX,
 } from './constants'
+import { foldPathCase } from './fs-utils'
+import type { ProcessTable } from './live-processes'
 
 const POLL_MS = 1500
 /** A launch is read from the transcript slightly before or after the run appears. */
@@ -27,16 +30,21 @@ const LINK_GRACE_MS = 8_000
 const SOLO_GRACE_MS = 3_000
 /** How often to ask which conversations a process still holds open. */
 const PROBE_EVERY_MS = 5_000
-const PROBE_TIMEOUT_MS = 3_000
+/** A loaded machine takes seconds to answer */
+const PROBE_TIMEOUT_MS = 10_000
 /** Steps replayed when a run is first seen. */
 const CATCH_UP_STEPS = 40
 const NAME_MAX = 24
+
+export type AgentClient = 'claude' | 'codex' | 'opencode' | 'agy'
 
 export interface ExternalStep {
   key: string
   kind: 'message' | 'tool'
   role?: 'user' | 'assistant' | 'thinking'
   text?: string
+  /** When it was written, epoch ms */
+  at?: number
   tool?: string
   input?: Record<string, unknown>
   status?: 'running' | 'done' | 'error'
@@ -55,6 +63,14 @@ export interface ExternalRun {
   steps: ExternalStep[]
   /** true: a process holds the run open; false: it did and has exited; absent: unknown */
   live?: boolean
+  cwd?: string
+  client?: AgentClient
+  /** An open program with nothing written yet */
+  placeholder?: boolean
+  /** A run may continue in the tab of a placeholder with the same slot */
+  slot?: string
+  /** Its real transcript exists now: drop the placeholder without ending the tab */
+  handover?: boolean
 }
 
 export interface ExternalSource {
@@ -85,15 +101,27 @@ interface Attached {
   ownTab: boolean
   /** Held open by its process: neither a final reply nor silence ends it */
   live?: boolean
+  cwd?: string
+  client?: AgentClient
+  /** The program's own id for the run; the tab id can be a placeholder's */
+  runId?: string
+  placeholder?: boolean
+  slot?: string
+  /** The placeholder of the open program that holds this run */
+  holder?: string
+  /** `updatedAt` when its program closed; newer work makes it unknown again */
+  exitedAt?: number
   /** Already reported as waiting for the user */
   idle?: boolean
+  /** State of the requests as last reported */
+  requests?: string
   startedAt: number
   updatedAt: number
 }
 
 export interface ExternalAgentsDelegate {
   emit(event: AgentEvent): void
-  lifecycle(type: 'started' | 'ended', sessionId: string, label: string): void
+  lifecycle(type: 'started' | 'ended' | 'updated', sessionId: string, label: string): void
   elapsed(sessionId: string): number
   /** Called when an external agent works inside a Claude session's tab. */
   touch(sessionId: string): void
@@ -130,6 +158,8 @@ function summarize(input: Record<string, unknown> | undefined): string {
 export class ExternalAgentsWatcher {
   private attached = new Map<string, Attached>()
   private launches: Launch[] = []
+  /** Placeholder id → the run its open program went on to work in */
+  private holders = new Map<string, Attached>()
   private timer: NodeJS.Timeout | null = null
   private readonly pattern = launchPattern()
 
@@ -181,16 +211,41 @@ export class ExternalAgentsWatcher {
   poll(): void {
     const seen = new Set<string>()
     const since = this.now() - ACTIVE_SESSION_AGE_S * 1000
+    const runs: ExternalRun[] = []
     for (const source of this.sources) {
-      let runs: ExternalRun[] = []
-      try { runs = source.read(since) } catch { /* store locked or mid-write: next poll */ }
-      for (const run of runs) { seen.add(run.id); this.update(run) }
+      try { runs.push(...source.read(since)) } catch { /* store locked or mid-write: next poll */ }
+    }
+    // Open programs first, so a run can be matched to the one holding it
+    runs.sort((a, b) => Number(!!b.placeholder) - Number(!!a.placeholder))
+    for (const run of runs) { seen.add(run.id); this.update(run) }
+    // The program was closed
+    for (const [slotId, a] of this.holders) {
+      if (seen.has(slotId)) continue
+      this.holders.delete(slotId)
+      a.holder = undefined
+      a.live = false
+      a.exitedAt = a.updatedAt
+      if (!a.finished) this.finish(a, '')
     }
     // A killed process never writes its end. Close it; new activity revives it.
     for (const [id, a] of this.attached) {
+      if (a.holder) continue
       if (!seen.has(id)) a.live = false
-      if (!a.finished && !a.live && a.updatedAt < since) this.finish(a, 'no activity')
+      if (!a.finished && !a.live && (a.updatedAt < since || (a.placeholder && !seen.has(id)))) this.finish(a, 'no activity')
     }
+  }
+
+  /** The newest open program still waiting for a run like this one */
+  private waiting(run: ExternalRun): [string, Attached] | undefined {
+    if (!run.slot) return undefined
+    return [...this.attached]
+      .filter(([, a]) => a.placeholder && !a.finished && a.slot === run.slot && run.updatedAt >= a.startedAt)
+      .sort(([, a], [, b]) => b.startedAt - a.startedAt)[0]
+  }
+
+  private hold(slotId: string, a: Attached): void {
+    this.holders.set(slotId, a)
+    a.holder = slotId
   }
 
   /** The prompt inside the command is proof. Otherwise, with parallel launches,
@@ -204,15 +259,22 @@ export class ExternalAgentsWatcher {
     return launch
   }
 
-  private attach(run: ExternalRun): Attached | null {
+  private title(run: ExternalRun): string {
     // opencode names a session only after its first reply: use the prompt until then
     const prompt = run.steps.find(s => s.role === 'user')?.text
-    const title = (/^New session\b/.test(run.title) && prompt ? prompt : run.title).replace(/\s+/g, ' ').trim() || 'agent'
+    return (/^New session\b/.test(run.title) && prompt ? prompt : run.title).replace(/\s+/g, ' ').trim() || 'agent'
+  }
+
+  private attach(run: ExternalRun): Attached | null {
+    const title = this.title(run)
     const unique = `${title.slice(0, NAME_MAX).trim()} ·${run.id.slice(-4)}`
     const base = {
       finished: false, model: run.model, tokens: 0, steps: new Map<string, string>(),
       startedAt: run.createdAt, updatedAt: run.updatedAt,
+      cwd: run.cwd, client: run.client, placeholder: run.placeholder, slot: run.slot,
+      runId: run.placeholder ? undefined : run.id,
     }
+    if (run.placeholder) return { ...base, sessionId: run.id, name: title.slice(0, NAME_MAX).trim(), parent: null, ownTab: true }
     const parentRun = run.parentId ? this.attached.get(run.parentId) : undefined
     if (parentRun) {
       return { ...base, sessionId: parentRun.sessionId, name: unique, parent: parentRun.ownTab ? ORCHESTRATOR_NAME : parentRun.name, ownTab: false }
@@ -221,6 +283,13 @@ export class ExternalAgentsWatcher {
     if (run.parentId && this.now() - run.createdAt < LINK_GRACE_MS) return null
     const launch = this.findLaunch(run)
     if (launch) return { ...base, sessionId: launch.sessionId, name: unique, parent: launch.agent, ownTab: false }
+    const open = this.waiting(run)
+    if (open) {
+      const [slotId, a] = open
+      this.attached.delete(slotId)
+      this.hold(slotId, a)
+      return a
+    }
     if (this.now() - run.createdAt < SOLO_GRACE_MS) return null
     return { ...base, sessionId: run.id, name: title.slice(0, NAME_MAX), parent: null, ownTab: true }
   }
@@ -231,14 +300,14 @@ export class ExternalAgentsWatcher {
 
   private emit(a: Attached, type: AgentEvent['type'], payload: Record<string, unknown>): void {
     // Sub-agents of a run with its own tab share that tab's clock
-    const root = a.ownTab ? a : this.attached.get(a.sessionId)
+    const root = a.ownTab ? a : [...this.attached.values()].find(x => x.ownTab && x.sessionId === a.sessionId)
     const time = root ? Math.max(0, (this.now() - root.startedAt) / 1000) : this.delegate.elapsed(a.sessionId)
     this.delegate.emit({ time, type, payload, sessionId: a.sessionId })
   }
 
   private spawn(a: Attached, task: string): void {
     const name = this.agentName(a)
-    const model = a.model ? { model: a.model } : {}
+    const model = { ...(a.model ? { model: a.model } : {}), ...(a.cwd ? { cwd: a.cwd } : {}), ...(a.client ? { client: a.client } : {}), ...(a.runId ? { runId: a.runId } : {}) }
     if (a.ownTab) {
       this.delegate.lifecycle('started', a.sessionId, a.name)
       this.emit(a, 'agent_spawn', { name, isMain: true, task, ...model })
@@ -250,24 +319,64 @@ export class ExternalAgentsWatcher {
 
   private update(run: ExternalRun): void {
     let a = this.attached.get(run.id)
+    if (run.handover) {
+      if (a?.placeholder) this.attached.delete(run.id)
+      return
+    }
+    if (run.placeholder) {
+      if (this.holders.has(run.id)) return
+      // Already working in a run that was seen before the program was
+      const working = !a && run.slot
+        ? [...this.attached.values()].find(x => x.ownTab && !x.holder && !x.placeholder && x.slot === run.slot && x.updatedAt >= run.createdAt)
+        : undefined
+      if (working) return this.hold(run.id, working)
+    }
     const task = run.title.slice(0, TASK_MAX)
+    let joined = false
     if (!a) {
       const created = this.attach(run)
       if (!created) return
       a = created
+      joined = true
       this.attached.set(run.id, a)
-      this.spawn(a, task)
+      if (!a.holder) this.spawn(a, task)
+      else {
+        // Same tab as the open program: only say which run it turned out to be
+        a.runId = run.id
+        this.emit(a, 'agent_spawn', { name: this.agentName(a), isMain: true, task, runId: run.id })
+      }
       for (const s of run.steps.slice(0, -CATCH_UP_STEPS)) a.steps.set(s.key, 'skipped')
+    } else if (a.ownTab && !a.holder && !run.placeholder && run.updatedAt > a.updatedAt) {
+      // A resumed run already has its tab: the empty one of its program goes away
+      const open = this.waiting(run)
+      if (open) {
+        this.finish(open[1], '')
+        this.attached.delete(open[0])
+        this.hold(open[0], a)
+      }
+    }
+    // A placeholder says nothing about a run that already has content
+    if (!run.placeholder || a.placeholder) {
+      a.placeholder = run.placeholder
+      const name = this.title(run).slice(0, NAME_MAX).trim()
+      if (a.ownTab && name !== a.name) {
+        a.name = name
+        this.delegate.lifecycle('updated', a.sessionId, name)
+      }
     }
     // Only a tab of its own follows its process; launched runs end with their reply
-    const live = a.ownTab ? run.live : undefined
+    const live = !a.ownTab ? undefined : a.holder ? true : a.exitedAt === run.updatedAt ? false : run.live
     const done = run.finished || live === false
     a.live = live === true
     if (a.finished && (!done || a.live)) {
       a.finished = false
       this.spawn(a, task)
     }
-    a.updatedAt = run.updatedAt
+    a.updatedAt = joined ? run.updatedAt : Math.max(a.updatedAt, run.updatedAt)
+    if (run.cwd && run.cwd !== a.cwd) {
+      a.cwd = run.cwd
+      this.emit(a, 'agent_cwd', { agent: this.agentName(a), cwd: run.cwd })
+    }
     const agent = this.agentName(a)
     let changed = false
 
@@ -308,6 +417,15 @@ export class ExternalAgentsWatcher {
       })
     }
     if (changed && !a.ownTab) this.delegate.touch(a.sessionId)
+    if (a.ownTab) {
+      const requests = runRequests(run)
+      const state = `${requests.length}:${done}`
+      // Only the newest two can have changed since the last time
+      if (requests.length && (changed || state !== a.requests)) {
+        this.emit(a, 'agent_history', { jobs: joined ? requests : requests.slice(-2) })
+      }
+      a.requests = state
+    }
 
     if (!done) a.idle = false
     else if (a.live) {
@@ -322,10 +440,83 @@ export class ExternalAgentsWatcher {
     a.finished = true
     a.idle = false
     const name = this.agentName(a)
-    if (!a.ownTab) this.emit(a, 'subagent_return', { child: name, parent: a.parent, summary: summary.slice(0, ARGS_MAX) })
+    if (!a.ownTab) this.emit(a, 'subagent_return', { child: name, parent: a.parent, summary: summary.slice(0, REPORT_MAX) })
     this.emit(a, 'agent_complete', { name })
     if (a.ownTab) this.delegate.lifecycle('ended', a.sessionId, a.name)
   }
+}
+
+/** What the user asked in a run, each with the last answer given to it */
+export function runRequests(run: ExternalRun): AgentJob[] {
+  const requests: AgentJob[] = []
+  for (const s of run.steps) {
+    if (s.kind !== 'message' || !s.text) continue
+    const last = requests.at(-1)
+    if (s.role === 'user') {
+      const start = s.at ?? last?.start ?? run.createdAt
+      if (last) { last.status = 'done'; last.end ??= start }
+      requests.push({ id: s.key, kind: 'request', name: run.title, status: 'running', start, task: s.text.slice(0, HISTORY_RESULT_MAX) })
+    } else if (s.role === 'assistant' && last) {
+      last.summary = s.text.slice(0, HISTORY_RESULT_MAX)
+      last.end = s.at
+    }
+  }
+  const last = requests.at(-1)
+  if (last && run.finished) { last.status = 'done'; last.end ??= run.updatedAt }
+  else if (last) delete last.end
+  return requests.slice(-HISTORY_MAX)
+}
+
+function placeholder(id: string, client: AgentClient, at: number, cwd: string, slot?: string, title: string = client): ExternalRun {
+  return {
+    id, title, client, cwd, slot, parentId: null, model: null, createdAt: at, updatedAt: at,
+    finished: true, live: true, placeholder: true, tokens: 0, steps: [],
+  }
+}
+
+// ─── Claude Code ───────────────────────────────────────────────────────────
+
+/** A process that exists, whether or not we may signal it */
+function running(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM' }
+}
+
+/** Interactive Claude Code sessions of the workspace that have no transcript yet.
+ *  Reads only `sessions/<pid>.json`; the key files beside them are never opened. */
+export class ClaudeIdleSource implements ExternalSource {
+  constructor(
+    private readonly workspace: string,
+    private readonly home = path.join(os.homedir(), '.claude'),
+    private readonly alive: (pid: number) => boolean = running,
+    private readonly platform: string = process.platform,
+  ) {}
+
+  read(): ExternalRun[] {
+    if (this.platform === 'win32') return []
+    const encode = (dir: string) => {
+      try { dir = fs.realpathSync(dir) } catch { /* gone */ }
+      return foldPathCase(dir.replace(/[^a-zA-Z0-9]/g, '-'))
+    }
+    const scope = encode(this.workspace)
+    const sessions = path.join(this.home, 'sessions')
+    const projects = path.join(this.home, 'projects')
+    let files: string[]
+    let dirs: string[] = []
+    try { files = fs.readdirSync(sessions) } catch { return [] }
+    try { dirs = fs.readdirSync(projects) } catch { /* nothing written yet */ }
+    return files.filter(f => /^\d+\.json$/.test(f)).flatMap(f => {
+      let s: { pid?: number; sessionId?: string; cwd?: string; name?: string; kind?: string; entrypoint?: string; startedAt?: number }
+      try { s = JSON.parse(fs.readFileSync(path.join(sessions, f), 'utf-8')) } catch { return [] }
+      if (s.kind !== 'interactive' || s.entrypoint?.startsWith('sdk') || !s.pid || !s.cwd || !/^[\w-]+$/.test(s.sessionId ?? '')) return []
+      const folder = encode(s.cwd)
+      if ((folder !== scope && !folder.startsWith(scope + '-')) || !this.alive(s.pid)) return []
+      const run = placeholder(s.sessionId!, 'claude', s.startedAt ?? Date.now(), s.cwd, undefined, s.name || 'Claude')
+      const written = dirs.some(d => fs.existsSync(path.join(projects, d, `${s.sessionId}.jsonl`)))
+      return [written ? { ...run, placeholder: false, handover: true } : run]
+    })
+  }
+
+  dispose(): void {}
 }
 
 // ─── opencode ──────────────────────────────────────────────────────────────
@@ -340,7 +531,7 @@ export class OpencodeSource implements ExternalSource {
 
   constructor(private readonly file = path.join(
     process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'opencode', 'opencode.db',
-  )) {}
+  ), private readonly processes?: ProcessTable) {}
 
   private open(): Db | null {
     if (this.db) return this.db
@@ -352,14 +543,24 @@ export class OpencodeSource implements ExternalSource {
   }
 
   read(since: number): ExternalRun[] {
+    const open: ExternalRun[] = (this.processes?.list('opencode') ?? []).map(p =>
+      placeholder(`opencode-pid-${p.pid}`, 'opencode', p.startedAt, p.cwd, `opencode:${p.cwd}`))
+    // A locked store must not look like the programs closing
+    try { return [...open, ...this.stored(since)] } catch { return open }
+  }
+
+  private stored(since: number): ExternalRun[] {
     const db = this.open()
     if (!db) return []
+    // A session used in a program that is still open stays, however long it has been quiet
+    const programs = this.processes?.list('opencode') ?? []
+    const held = (r: Row) => !r.parent_id && programs.some(p => p.cwd === r.directory && Number(r.updated) >= p.startedAt)
     const rows = db.prepare(
-      `SELECT s.id, s.parent_id, s.title, s.model, s.time_created,
+      `SELECT s.id, s.parent_id, s.directory, s.title, s.model, s.time_created,
               max(s.time_updated, coalesce((SELECT max(p.time_updated) FROM part p WHERE p.session_id = s.id), 0),
                   coalesce((SELECT max(m.time_updated) FROM message m WHERE m.session_id = s.id), 0)) AS updated
        FROM session s WHERE s.time_updated > ? ORDER BY s.time_created`,
-    ).all(since - 6 * 3600_000).filter(r => Number(r.updated) > since)
+    ).all(Math.min(since - 6 * 3600_000, ...programs.map(p => p.startedAt))).filter(r => Number(r.updated) > since || held(r))
     const listed = new Set(rows.map(r => String(r.id)))
     for (const id of this.cache.keys()) if (!listed.has(id)) this.cache.delete(id)
     return rows.map(r => this.run(db, r))
@@ -375,9 +576,9 @@ export class OpencodeSource implements ExternalSource {
       const { role, modelID, finish, time, tokens } = JSON.parse(String(m.data)) as OpencodeMessage
       c.messages.set(String(m.id), { role, modelID, finish, time, tokens })
     }
-    for (const p of db.prepare('SELECT id, message_id, data FROM part WHERE session_id = ? AND time_updated >= ? ORDER BY time_created, id').all(id, c.seen)) {
+    for (const p of db.prepare('SELECT id, message_id, time_created, data FROM part WHERE session_id = ? AND time_updated >= ? ORDER BY time_created, id').all(id, c.seen)) {
       const step = opencodeStep(String(p.id), c.messages.get(String(p.message_id))?.role, JSON.parse(String(p.data)) as OpencodePart)
-      if (step) c.steps.set(step.key, step)
+      if (step) c.steps.set(step.key, { ...step, at: Number(p.time_created) || undefined })
     }
     c.seen = Number(r.updated)
     const messages = [...c.messages.values()]
@@ -393,6 +594,9 @@ export class OpencodeSource implements ExternalSource {
       finished: last?.role === 'assistant' && !!last.time?.completed && last.finish !== 'tool-calls',
       tokens: t ? (t.input ?? 0) + (t.output ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0) : 0,
       steps,
+      client: 'opencode',
+      cwd: r.directory ? String(r.directory) : undefined,
+      slot: r.directory && !r.parent_id ? `opencode:${String(r.directory)}` : undefined,
     }
     return run
   }
@@ -473,7 +677,16 @@ export class AgySource implements ExternalSource {
     private readonly brains: string | string[] = AGY_BRAINS,
     private readonly probe: OpenFileProbe = lsofProbe,
     private readonly now: () => number = Date.now,
+    private readonly processes?: ProcessTable,
   ) {}
+
+  /** Folder per conversation, for those no open terminal tells us about */
+  private folders(brain: string): Map<string, string> {
+    try {
+      const saved = JSON.parse(fs.readFileSync(path.join(brain, '..', 'cache', 'last_conversations.json'), 'utf-8')) as Record<string, unknown>
+      return new Map(Object.entries(saved).map(([folder, id]) => [String(id), folder]))
+    } catch { return new Map() }
+  }
 
   private transcript(brain: string, id: string): string {
     return path.join(brain, id, '.system_generated', 'logs', 'transcript_full.jsonl')
@@ -499,9 +712,10 @@ export class AgySource implements ExternalSource {
         this.probing = false
         this.probedAt = this.now()
         this.probed = new Set(locks.map(lockKey))
-        const open = new Set([...found ?? []].map(lockKey))
-        if (!found) this.closed.clear()
-        else for (const lock of locks) {
+        // No answer: what was last known stands
+        if (!found) return
+        const open = new Set([...found].map(lockKey))
+        for (const lock of locks) {
           const key = lockKey(lock)
           if (open.has(key)) this.closed.delete(key)
           else if (this.open.has(key)) {
@@ -519,16 +733,19 @@ export class AgySource implements ExternalSource {
     const brains = [this.brains].flat()
     const pending = this.refreshOpen(brains)
     const found = new Map<string, AgyRun>()
+    const terminals = this.processes?.list('agy') ?? []
+    const held = new Map(terminals.flatMap(p => p.conversations.map(id => [id, p] as const)))
     for (const brain of brains) {
       let ids: string[]
       try { ids = fs.readdirSync(brain) } catch { continue }
       const runs: AgyRun[] = []
+      const folders = this.folders(brain)
       for (const id of ids) {
         const key = lockKey(path.join(brain, '..', 'presence', `${id}.lock`))
         // A moment later it is known whether it is held open
         if (pending.has(key)) continue
         const file = this.transcript(brain, id)
-        const open = this.open.has(key)
+        const open = this.open.has(key) || (held.has(id) && key.startsWith(TERMINAL_APP))
         let st: fs.Stats
         try { st = fs.statSync(file) } catch { continue }
         const version = `${st.size}:${st.mtimeMs}`
@@ -544,7 +761,8 @@ export class AgySource implements ExternalSource {
           this.cache.set(file, hit)
           for (const c of hit.run?.children ?? []) this.parents.set(`${brain}\n${c.id}`, { parentId: id, title: c.title })
         }
-        if (hit?.run) runs.push({ ...hit.run, live: open ? true : this.closed.has(key) ? false : undefined })
+        const cwd = held.get(id)?.cwd || folders.get(id)
+        if (hit?.run) runs.push({ ...hit.run, client: 'agy', cwd, live: open ? true : this.closed.has(key) ? false : undefined })
       }
       for (const run of runs) {
         const p = this.parents.get(`${brain}\n${run.id}`)
@@ -557,7 +775,9 @@ export class AgySource implements ExternalSource {
       const parent = found.get(id)?.parentId
       return parent && n < 20 ? depth(parent, n + 1) : n
     }
-    return [...found.values()].sort((a, b) => depth(a.id) - depth(b.id) || a.createdAt - b.createdAt)
+    const empty = terminals.filter(p => !p.conversations.some(id => found.has(id))).flatMap(p =>
+      p.conversations.map(id => placeholder(id, 'agy', p.startedAt, p.cwd)))
+    return [...empty, ...[...found.values()].sort((a, b) => depth(a.id) - depth(b.id) || a.createdAt - b.createdAt)]
   }
 
   dispose(): void { this.cache.clear(); this.parents.clear() }
@@ -589,17 +809,18 @@ export function parseAgy(id: string, text: string, mtimeMs: number): AgyRun | nu
   records.forEach((r, i) => {
     const key = `${id}:${r.step_index ?? i}`
     const content = str(r.content)
+    const at = Date.parse(r.created_at ?? '') || undefined
     if (r.type === 'USER_INPUT') {
       const request = spokenWords((/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content)?.[1] ?? content).trim())
       title ||= request.split('\n')[0]
-      steps.push({ key, kind: 'message', role: 'user', text: request })
+      steps.push({ key, kind: 'message', role: 'user', text: request, at })
       finished = false
     } else if (r.type === 'PLANNER_RESPONSE') {
       model = r.model ?? model
       if (r.input_tokens) tokens = r.input_tokens + (r.output_tokens ?? 0)
       for (const s of open) s.status = 'done'
       open = (r.tool_calls ?? []).map((c, n) => ({ key: `${key}:${n}`, kind: 'tool', tool: c.name, input: c.args, status: 'running' }))
-      if (content.trim()) steps.push({ key, kind: 'message', role: 'assistant', text: content })
+      if (content.trim()) steps.push({ key, kind: 'message', role: 'assistant', text: content, at })
       steps.push(...open)
       finished = open.length === 0 || r.status === 'CANCELED'
     } else if (r.source === 'MODEL' && r.status !== 'RUNNING' && open.length) {

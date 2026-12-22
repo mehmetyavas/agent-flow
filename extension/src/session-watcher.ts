@@ -116,6 +116,8 @@ export class SessionWatcher implements AgentSessionWatcher {
           isMain: true,
           task: session.label,
           ...(session.model ? { model: session.model } : {}),
+          client: 'claude',
+          cwd: session.agentFolders?.get(ORCHESTRATOR_NAME),
         },
       }, sessionId)
 
@@ -128,6 +130,10 @@ export class SessionWatcher implements AgentSessionWatcher {
         sub.spawnEmitted = false
       }
 
+      for (const [agent, cwd] of session.agentFolders ?? []) {
+        if (agent !== ORCHESTRATOR_NAME) this.emit({ time: 0, type: 'agent_cwd', payload: { agent, cwd } }, sessionId)
+      }
+
       for (const [agent, model] of session.modelDetectedAgents) {
         this.emit({
           time: 0,
@@ -136,6 +142,7 @@ export class SessionWatcher implements AgentSessionWatcher {
         }, sessionId)
       }
 
+      this.parser.emitHistory(session, sessionId)
       this._onSessionDetected.fire(sessionId)
     }
   }
@@ -438,6 +445,8 @@ export class SessionWatcher implements AgentSessionWatcher {
         isMain: true,
         task: session.label,
         ...(session.model ? { model: session.model } : {}),
+        client: 'claude',
+        cwd: session.agentFolders?.get(ORCHESTRATOR_NAME),
       },
     }, sessionId)
     session.sessionDetected = true
@@ -449,6 +458,7 @@ export class SessionWatcher implements AgentSessionWatcher {
     // the session (e.g. the first user message). These were pre-scanned for dedup/tokens
     // but never emitted as events. Emit them now so the webview shows the full history.
     this.parser.emitCatchUpEntries(catchUpEntries, session, sessionId)
+    this.parser.emitHistory(session, sessionId)
 
     // Watch for new content
     const watchTranscript = () => fs.watch(session.filePath, (eventType) => {

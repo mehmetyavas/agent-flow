@@ -1,5 +1,6 @@
 import { Agent, NODE, ANIM } from '@/lib/agent-types'
 import { parseTeam, teamedIds } from '@/lib/teams'
+import { folderLabel, shownFolder } from '@/lib/folder-label'
 import { ghostFade } from '@/lib/finished-agents'
 import { COLORS, getStateColor, contextSegments } from '@/lib/colors'
 import {
@@ -89,7 +90,7 @@ export function drawContextComposition(
   const segments = contextSegments(bd)
 
   let x = barX
-  const maxWidth = barWidth * (total / agent.tokensMax)
+  const maxWidth = barWidth * Math.min(1, total / agent.tokensMax)
 
   for (const seg of segments) {
     if (seg.value <= 0) continue
@@ -138,7 +139,7 @@ export function drawContextRing(
   let currentAngle = startAngle
   for (const seg of segments) {
     if (seg.value <= 0) continue
-    const sweep = (seg.value / agent.tokensMax) * Math.PI * 2
+    const sweep = (seg.value / Math.max(total, agent.tokensMax)) * Math.PI * 2
     ctx.beginPath()
     ctx.arc(agent.x, agent.y, ringR, currentAngle, currentAngle + sweep)
     ctx.strokeStyle = seg.color
@@ -167,7 +168,8 @@ export function drawContextRing(
   }
 
   // Percentage label when usage is high
-  if (usage > CONTEXT_RING.percentLabelThreshold) {
+  // The model name takes this place, and the bar below already gives the numbers
+  if (usage > CONTEXT_RING.percentLabelThreshold && !agent.model) {
     ctx.font = `${CONTEXT_BAR.fontSize}px monospace`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'bottom'
@@ -309,8 +311,11 @@ function drawWaitingRipples(ctx: CanvasRenderingContext2D, agent: Agent, r: numb
   }
 }
 
+/** Where the folder line sits under a node: below the name, or below the context bar */
+const FOLDER_Y = { plain: 28, belowBar: 49 }
+
 /** A dead agent: a small grey outline with its names, nothing that glows or moves */
-function drawGhost(ctx: CanvasRenderingContext2D, agent: Agent, r: number, focused: boolean, inBubble: boolean) {
+function drawGhost(ctx: CanvasRenderingContext2D, agent: Agent, r: number, focused: boolean, inBubble: boolean, folder?: string) {
   ctx.globalAlpha = (focused ? GHOST.focusAlpha : GHOST.nodeAlpha) * ghostFade(agent)
   drawHexagon(ctx, agent.x, agent.y, r)
   ctx.fillStyle = COLORS.nodeInterior
@@ -321,10 +326,10 @@ function drawGhost(ctx: CanvasRenderingContext2D, agent: Agent, r: number, focus
   ctx.stroke()
   ctx.setLineDash([])
   drawCenterIcon(ctx, agent, r, GHOST.color, false)
-  drawAgentLabel(ctx, agent, r, focused, inBubble, GHOST.color)
+  drawAgentLabel(ctx, agent, r, focused, inBubble, folder, GHOST.color)
 }
 
-function drawAgentLabel(ctx: CanvasRenderingContext2D, agent: Agent, r: number, isHovered: boolean, inBubble: boolean, tint?: string) {
+function drawAgentLabel(ctx: CanvasRenderingContext2D, agent: Agent, r: number, isHovered: boolean, inBubble: boolean, folder?: string, tint?: string) {
   ctx.fillStyle = tint ?? (isHovered ? COLORS.textPrimary : COLORS.textDim)
   ctx.font = '10px monospace'
   ctx.textAlign = 'center'
@@ -336,6 +341,15 @@ function drawAgentLabel(ctx: CanvasRenderingContext2D, agent: Agent, r: number, 
   const name = !tag ? agent.name : inBubble || tag.role === tag.team ? tag.role : `${tag.team} \u00B7 ${tag.role}`
   const agentLabel = truncateText(ctx, name, maxLabelW)
   ctx.fillText(agentLabel, agent.x, agent.y + r + AGENT_DRAW.labelYOffset)
+
+  if (folder) {
+    ctx.fillStyle = tint ?? COLORS.textMuted
+    ctx.font = '8px monospace'
+    const text = folderLabel(folder, t => ctx.measureText(t).width <= maxLabelW)
+    // The context bar sits right under the name
+    const below = agent.tokensUsed > 0 && !tint ? FOLDER_Y.belowBar : FOLDER_Y.plain
+    ctx.fillText(truncateText(ctx, text, maxLabelW), agent.x, agent.y + r + below)
+  }
 
   // Model above the node, clear of the context bar below it
   if (agent.model) {
@@ -393,7 +407,7 @@ export function drawAgents(
 
     ctx.save()
     if (dead) {
-      drawGhost(ctx, agent, radius * GHOST.scale, isHovered || isSelected, teamed.has(id))
+      drawGhost(ctx, agent, radius * GHOST.scale, isHovered || isSelected, teamed.has(id), shownFolder(agent, agents))
       ctx.restore()
       continue
     }
@@ -413,7 +427,7 @@ export function drawAgents(
       drawWaitingRipples(ctx, agent, r, color, time)
     }
 
-    drawAgentLabel(ctx, agent, r, isHovered, teamed.has(id))
+    drawAgentLabel(ctx, agent, r, isHovered, teamed.has(id), shownFolder(agent, agents))
 
     // Context composition — ring for main agent, bar for sub-agents
     if (agent.state !== 'complete' || agent.opacity > 0.5) {

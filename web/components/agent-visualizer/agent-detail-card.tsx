@@ -2,7 +2,7 @@
 
 import { CARD, Z, type AgentState } from '@/lib/agent-types'
 import { COLORS, getStateColor } from '@/lib/colors'
-import { formatTokens, formatModelName } from '@/lib/utils'
+import { formatTokens, formatModelName, toolTitle } from '@/lib/utils'
 import { GlassCard } from './glass-card'
 import { PanelHeader, ProgressBar } from './shared-ui'
 
@@ -22,6 +22,8 @@ interface AgentDetailCardProps {
   /** Set for dead agents only: clears them off the screen, nothing else */
   onRemove?: () => void
   onRemoveTeam?: () => void
+  /** The Files panel is open in the top right corner */
+  besideFiles?: boolean
 }
 
 export function AgentDetailCard({
@@ -29,13 +31,17 @@ export function AgentDetailCard({
   onClose,
   onRemove,
   onRemoveTeam,
+  besideFiles,
 }: AgentDetailCardProps) {
   const contextPercent = Math.round((agent.tokensUsed / agent.tokensMax) * 100)
   const stateColor = getStateColor(agent.state)
 
-  // Fixed position: middle-left of the screen (below message feed panel)
-  const left = CARD.margin
-  const top = typeof window !== 'undefined' ? Math.max(100, (window.innerHeight - CARD.detail.height) / 2) : 300
+  // Above the chat panel, so the agents keep the rest of the screen. A short
+  // window or an open Files panel leaves no room there: middle-left instead.
+  const height = typeof window !== 'undefined' ? window.innerHeight : 0
+  const place = !besideFiles && height >= CARD.detail.height + CARD.chat.maxHeight + 130
+    ? { right: 12, top: 48, width: CARD.chat.width }
+    : { left: CARD.margin, top: Math.max(100, (height - CARD.detail.height) / 2), width: CARD.detail.width }
 
   return (
     <GlassCard
@@ -43,9 +49,7 @@ export function AgentDetailCard({
       className="agent-detail-card"
       style={{
         position: 'absolute',
-        left,
-        top,
-        width: CARD.detail.width,
+        ...place,
         zIndex: Z.detailCard,
       }}
     >
@@ -54,8 +58,8 @@ export function AgentDetailCard({
           className="w-2 h-2 rounded-full"
           style={{ background: stateColor, boxShadow: `0 0 8px ${stateColor}` }}
         />
-        <div className="flex flex-col">
-          <span className="text-xs font-mono" style={{ color: COLORS.textPrimary }}>
+        <div className="flex flex-col min-w-0">
+          <span className="text-xs font-mono break-words" style={{ color: COLORS.textPrimary }}>
             {agent.name}
           </span>
           {agent.model && (
@@ -69,7 +73,7 @@ export function AgentDetailCard({
       {/* Context bar */}
       <div className="mb-3">
         <div className="flex justify-between mb-1">
-          <span className="text-[10px]" style={{ color: COLORS.textMuted }}>Context</span>
+          <span className="text-[10px]" style={{ color: COLORS.textMuted }}>Bağlam</span>
           <span className="text-[10px] font-mono" style={{ color: COLORS.textDim }}>
             {formatTokens(agent.tokensUsed)} / {formatTokens(agent.tokensMax)} ({contextPercent}%)
           </span>
@@ -79,8 +83,8 @@ export function AgentDetailCard({
 
       {/* Stats row */}
       <div className="flex gap-3 mb-3 text-[10px] font-mono" style={{ color: COLORS.textDim }}>
-        <span>{agent.toolCalls} tools</span>
-        <span>{agent.timeAlive.toFixed(1)}s alive</span>
+        <span>{agent.toolCalls} araç</span>
+        <span>{agent.timeAlive.toFixed(1)} sn</span>
         <span className="capitalize" style={{ color: stateColor }}>{agent.state}</span>
       </div>
 
@@ -95,13 +99,13 @@ export function AgentDetailCard({
           }}
         >
           <span className="animate-spin inline-block">⚙</span>
-          {agent.currentTool}
+          {toolTitle(agent.currentTool)}
         </div>
       )}
 
       {onRemove && (
         <div className="flex gap-1 text-[10px] font-mono">
-          {([['Ekrandan kaldır', onRemove], ['Ekibi kaldır', onRemoveTeam]] as const).map(([label, action]) => action && (
+          {([['Kapat', onRemove], ['Ekibi kapat', onRemoveTeam]] as const).map(([label, action]) => action && (
             <button
               key={label}
               type="button"

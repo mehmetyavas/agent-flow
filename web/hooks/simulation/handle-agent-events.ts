@@ -12,6 +12,8 @@ import { withTimelineModel } from '@/lib/timeline-models'
 import { pushTimelineBlock, type ProcessEventContext, type MutableEventState } from './process-event'
 import { edgeId, asString, asBoolean } from './types'
 
+const CLIENTS = ['claude', 'codex', 'opencode', 'agy'] as const
+
 export function handleAgentSpawn(
   payload: Record<string, unknown>,
   currentTime: number,
@@ -24,6 +26,10 @@ export function handleAgentSpawn(
   const task = typeof payload.task === 'string' ? payload.task : undefined
   const model = typeof payload.model === 'string' ? payload.model : undefined
   const runtime = payload.runtime === 'codex' ? 'codex' as const : undefined
+  const cwd = typeof payload.cwd === 'string' ? payload.cwd : undefined
+  const runId = typeof payload.runId === 'string' ? payload.runId : undefined
+  // A sub-agent of the same program carries no name of its own for it
+  const client = CLIENTS.find(c => c === (payload.client ?? runtime)) ?? (parentId ? state.agents.get(parentId)?.client : undefined)
 
   // If the agent already exists (e.g. session resuming after inactivity),
   // reactivate it instead of replacing — preserves accumulated stats.
@@ -36,6 +42,9 @@ export function handleAgentSpawn(
       ...(task ? { task } : {}),
       ...(model ? { model, tokensMax: ctx.getContextWindowSize(model) } : {}),
       ...(runtime ? { runtime } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(client ? { client } : {}),
+      ...(runId ? { runId } : {}),
     })
     if (model) recordTimelineModel(state, name, model)
     return
@@ -109,6 +118,9 @@ export function handleAgentSpawn(
     pinned: false, isMain,
     ...(runtime ? { runtime } : {}),
     ...(model ? { model } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(client ? { client } : {}),
+    ...(runId ? { runId } : {}),
     task,
     spawnTime: currentTime,
     opacity: 0, scale: 0.3,
@@ -213,6 +225,16 @@ export function handleAgentLabel(
   state.agents.set(id, { ...agent, name: label })
   const entry = state.timelineEntries.get(id)
   if (entry) state.timelineEntries.set(id, { ...entry, agentName: label })
+}
+
+export function handleAgentCwd(
+  payload: Record<string, unknown>,
+  state: MutableEventState,
+): void {
+  const id = asString(payload.agent)
+  const cwd = asString(payload.cwd)
+  const agent = state.agents.get(id)
+  if (agent && cwd) state.agents.set(id, { ...agent, cwd })
 }
 
 export function handleAgentIdle(

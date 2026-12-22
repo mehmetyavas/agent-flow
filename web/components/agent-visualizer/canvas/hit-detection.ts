@@ -1,3 +1,4 @@
+import { toolTitle } from '@/lib/utils'
 import type { Agent, ToolCallNode, Discovery } from '@/lib/agent-types'
 import { ghostIds } from '@/lib/finished-agents'
 import { NODE } from '@/lib/agent-types'
@@ -46,7 +47,7 @@ export function findToolCallAt(
     // Match the card dimensions from drawToolCalls
     const isRunning = tool.state === 'running'
     const isError = tool.state === 'error'
-    const labelLen = (`${tool.toolName}: ${tool.args}`).length * HIT_DETECTION.toolCharWidth + 12
+    const labelLen = (`${toolTitle(tool.toolName)}: ${tool.args}`).length * HIT_DETECTION.toolCharWidth + 12
     const cardW = Math.max(60, Math.min(labelLen, TOOL_MAX_CARD_W))
     const cardH = (!isRunning && (tool.tokenCost || isError)) ? TOOL_DRAW.expandedHeight : TOOL_DRAW.collapsedHeight
     const cardX = tool.x - cardW / 2

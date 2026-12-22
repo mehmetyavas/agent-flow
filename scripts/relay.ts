@@ -9,14 +9,17 @@ import * as path from 'path'
 import * as os from 'os'
 
 import { HookServer } from '../extension/src/hook-server'
-import { AgentEvent, SessionInfo, WatchedSession } from '../extension/src/protocol'
+import { AgentEvent, AgentJob, SessionInfo, WatchedSession } from '../extension/src/protocol'
+import { HISTORY_MAX } from '../extension/src/agent-history'
 import { TranscriptParser } from '../extension/src/transcript-parser'
 import { readNewFileLines, foldPathCase } from '../extension/src/fs-utils'
 import { scanSubagentsDir, readSubagentNewLines, newestSubagentMtime } from '../extension/src/subagent-watcher'
 import { followSession } from '../extension/src/session-relocation'
 import { handlePermissionDetection } from '../extension/src/permission-detection'
 import { CodexSessionWatcher } from '../extension/src/codex-session-watcher'
-import { AgySource, ExternalAgentsWatcher, OpencodeSource } from '../extension/src/external-agents'
+import { AgySource, ClaudeIdleSource, ExternalAgentsWatcher, OpencodeSource } from '../extension/src/external-agents'
+import { ClaudePresence, openClaudeSessions } from '../extension/src/claude-presence'
+import { ProcessTable } from '../extension/src/live-processes'
 import { HookSessionTracker } from '../extension/src/hook-sessions'
 import {
   INACTIVITY_TIMEOUT_MS, SCAN_INTERVAL_MS, ACTIVE_SESSION_AGE_S, POLL_FALLBACK_MS,
@@ -82,6 +85,8 @@ function broadcast(data: string) {
 // ─── Event buffering ────────────────────────────────────────────────────────
 
 const eventBuffer = new Map<string, AgentEvent[]>()
+/** Past requests of programs whose transcript is not watched here */
+const externalHistory = new Map<string, Map<string, AgentJob>>()
 
 function broadcastEvent(event: AgentEvent) {
   sessionEventCount++
@@ -93,7 +98,15 @@ function broadcastEvent(event: AgentEvent) {
   const sid = event.sessionId?.slice(0, SESSION_ID_DISPLAY) || '?'
   log(`[event] ${event.type} (session ${sid})`)
 
-  if (event.sessionId) {
+  if (event.sessionId && event.type === 'agent_history' && !sessions.has(event.sessionId)) {
+    const kept = externalHistory.get(event.sessionId) ?? new Map<string, AgentJob>()
+    for (const job of event.payload.jobs as AgentJob[]) kept.set(job.id, job)
+    while (kept.size > HISTORY_MAX) kept.delete(kept.keys().next().value!)
+    externalHistory.set(event.sessionId, kept)
+  }
+
+  // Past jobs are sent whole to each new client, so trimming cannot lose them
+  if (event.sessionId && event.type !== 'agent_history') {
     let buf = eventBuffer.get(event.sessionId) || []
     buf.push(event)
     if (buf.length > MAX_EVENT_BUFFER) {
@@ -123,6 +136,9 @@ function broadcastSessionLifecycle(type: 'started' | 'ended' | 'updated', sessio
 const sessions = new Map<string, WatchedSession>()
 /** Sessions seen only through hooks: no transcript is being watched for them. */
 const hookSessions = new HookSessionTracker()
+/** Which sessions have their Claude Code program open */
+const presence = new ClaudePresence()
+const PRESENCE_POLL_MS = 3000
 
 function elapsed(sessionId?: string): number {
   if (sessionId) {
@@ -176,26 +192,35 @@ function resetInactivityTimer(sessionId: string) {
     broadcastEvent({
       time: elapsed(sessionId),
       type: 'agent_spawn',
-      payload: { name: ORCHESTRATOR_NAME, isMain: true, task: session.label, ...(session.model ? { model: session.model } : {}) },
+      payload: {
+      name: ORCHESTRATOR_NAME, isMain: true, task: session.label, client: 'claude', cwd: session.agentFolders?.get(ORCHESTRATOR_NAME),
+      ...(session.model ? { model: session.model } : {}),
+    },
       sessionId,
     })
     broadcastSessionLifecycle('started', sessionId, session.label)
   }
 
   if (session.inactivityTimer) clearTimeout(session.inactivityTimer)
+  // Quiet with its program still open is waiting, not finished; closing it ends the session
   session.inactivityTimer = setTimeout(() => {
-    if (!session.sessionCompleted && session.sessionDetected) {
-      log(`[session] ${sessionId.slice(0, SESSION_ID_DISPLAY)} inactive`)
-      session.sessionCompleted = true
-      broadcastEvent({
-        time: elapsed(sessionId),
-        type: 'agent_complete',
-        payload: { name: ORCHESTRATOR_NAME },
-        sessionId,
-      })
-      broadcastSessionLifecycle('ended', sessionId, session.label)
-    }
+    if (!presence.isOpen(sessionId)) completeSession(sessionId)
   }, INACTIVITY_TIMEOUT_MS)
+}
+
+function completeSession(sessionId: string) {
+  const session = sessions.get(sessionId)
+  if (!session || session.sessionCompleted || !session.sessionDetected) return
+  log(`[session] ${sessionId.slice(0, SESSION_ID_DISPLAY)} ended`)
+  if (session.inactivityTimer) clearTimeout(session.inactivityTimer)
+  session.sessionCompleted = true
+  broadcastEvent({
+    time: elapsed(sessionId),
+    type: 'agent_complete',
+    payload: { name: ORCHESTRATOR_NAME },
+    sessionId,
+  })
+  broadcastSessionLifecycle('ended', sessionId, session.label)
 }
 
 function watchSession(sessionId: string, filePath: string) {
@@ -230,16 +255,22 @@ function watchSession(sessionId: string, filePath: string) {
   broadcastSessionLifecycle('started', sessionId, session.label)
   // A session first seen through hooks already has a tab, which only turns
   // active again on 'started'. The transcript owns it from here: pass its label.
-  if (hookSessions.release(sessionId)) broadcastSessionLifecycle('updated', sessionId, session.label)
+  // A tab opened by hooks, or by the open program before its first message, keeps its old name
+  hookSessions.release(sessionId)
+  broadcastSessionLifecycle('updated', sessionId, session.label)
   broadcastEvent({
     time: 0, type: 'agent_spawn',
-    payload: { name: ORCHESTRATOR_NAME, isMain: true, task: session.label, ...(session.model ? { model: session.model } : {}) },
+    payload: {
+      name: ORCHESTRATOR_NAME, isMain: true, task: session.label, client: 'claude', cwd: session.agentFolders?.get(ORCHESTRATOR_NAME),
+      ...(session.model ? { model: session.model } : {}),
+    },
     sessionId,
   })
   session.sessionDetected = true
 
   emitContextUpdate(ORCHESTRATOR_NAME, session, sessionId)
   parser.emitCatchUpEntries(catchUpEntries, session, sessionId)
+  parser.emitHistory(session, sessionId)
 
   const watchTranscript = () => fs.watch(session.filePath, (eventType) => {
     if (eventType === 'change') readNewLines(sessionId)
@@ -409,16 +440,21 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
 
   let hookServer: HookServer | null = null
   let scanInterval: NodeJS.Timeout | null = null
+  let presenceInterval: NodeJS.Timeout | null = null
   let projectDirWatcher: fs.FSWatcher | null = null
 
   // opencode and Antigravity agents, attached under the Claude agent that
   // launched them when there is one. Created first so it sees every launch.
+  const processes = new ProcessTable()
   externalAgents = new ExternalAgentsWatcher({
     emit: broadcastEvent,
     lifecycle: broadcastSessionLifecycle,
     elapsed,
     touch: (sessionId) => resetInactivityTimer(sessionId),
-  }, [new OpencodeSource(), new AgySource()])
+  }, [
+    new OpencodeSource(undefined, processes), new AgySource(undefined, undefined, undefined, processes),
+    ...(wantClaude ? [new ClaudeIdleSource(workspace)] : []),
+  ])
 
   if (wantClaude) {
     hookServer = new HookServer()
@@ -443,6 +479,10 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
     })
 
     writeDiscoveryFile(hookPort, workspace)
+
+    const checkPresence = () => presence.update(openClaudeSessions()).forEach(completeSession)
+    checkPresence()
+    presenceInterval = setInterval(checkPresence, PRESENCE_POLL_MS)
 
     scanForActiveSessions(workspace)
     scanInterval = setInterval(() => scanForActiveSessions(workspace), SCAN_INTERVAL_MS)
@@ -535,7 +575,7 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
       }
       sessionList.push(...hookSessions.getActiveSessions().filter(s => !sessions.has(s.id)))
       if (codexWatcher) sessionList.push(...codexWatcher.getActiveSessions())
-      if (externalAgents) sessionList.push(...externalAgents.getActiveSessions())
+      if (externalAgents) sessionList.push(...externalAgents.getActiveSessions().filter(s => !sessions.has(s.id)))
       if (sessionList.length > 0) {
         sendSSE(res, { type: 'session-list', sessions: sessionList })
       }
@@ -548,6 +588,8 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
       for (const { id } of sorted) {
         const buffered = eventBuffer.get(id)
         if (buffered) sendSSE(res, { type: 'agent-event-batch', events: buffered })
+        const jobs = sessions.get(id)?.history?.all() ?? [...externalHistory.get(id)?.values() ?? []]
+        if (jobs?.length) sendSSE(res, { type: 'agent-event', event: { time: 0, type: 'agent_history', payload: { jobs }, sessionId: id } })
       }
     },
 
@@ -570,6 +612,7 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
         removeDiscoveryFile()
         hookServer?.dispose()
         if (scanInterval) clearInterval(scanInterval)
+        if (presenceInterval) clearInterval(presenceInterval)
         projectDirWatcher?.close()
         for (const session of sessions.values()) {
           session.fileWatcher?.close()

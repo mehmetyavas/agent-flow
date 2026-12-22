@@ -123,11 +123,14 @@ export const AUTO_SCROLL_THRESHOLD = 60
 // ─── Camera / interaction constants ─────────────────────────────────────────
 
 export const CAMERA = {
-  zoomStepDown: 0.92,
-  zoomStepUp: 1.08,
-  minZoom: 0.2,
+  /** Zoom per wheel pixel; a pinch reports far fewer pixels */
+  wheelZoom: 0.0015,
+  pinchZoom: 0.01,
+  buttonZoom: 1.3,
+  minZoom: 0.05,
   maxZoom: 4,
   velocityScale: 0.016,
+  maxGlide: 12,
 } as const
 
 // ─── Force simulation config ────────────────────────────────────────────────
@@ -147,12 +150,15 @@ export const FORCE = {
 export const NOTICE = {
   /** Seconds the message takes to reach the parent */
   travelS: 1.2,
-  /** Total time on screen */
-  duration: 5,
+  /** Total time on screen: long enough to read the report */
+  duration: 12,
   fadeS: 0.6,
   /** Distance from the parent's center where messages stop */
   parentGap: 75,
-  height: 24,
+  headHeight: 24,
+  lineHeight: 16,
+  maxLines: 4,
+  maxWidth: 320,
   stackGap: 6,
 } as const
 
@@ -182,6 +188,10 @@ export const LAYOUT = {
   /** Room a lone agent and an orchestrator keep around themselves */
   agentRadius: 75,
   mainRadius: 90,
+  /** Space between what stands around one parent */
+  orbitGap: 20,
+  /** More finished ones than this gather loosely instead of in a circle */
+  maxGhostOrbit: 6,
   /** Space between sessions */
   sessionGap: 60,
 } as const
@@ -281,7 +291,7 @@ export const AGENT_DRAW = {
   shadowOffsetX: 3,
   shadowOffsetY: 5,
   /** Agent name label Y offset from agent radius */
-  labelYOffset: 8,
+  labelYOffset: 14,
   /** Agent name label width multiplier of radius */
   labelWidthMultiplier: 6,
   /** Scanline gradient half-height */
@@ -319,7 +329,7 @@ export const CONTEXT_BAR = {
   widthMultiplier: 2.2,
   barHeight: 6,
   /** Y offset from agent radius */
-  yOffset: 22,
+  yOffset: 28,
   borderRadius: 3,
   /** Font for token count label */
   fontSize: 7,
@@ -365,10 +375,9 @@ export const TOOL_DRAW = {
   /** Error glow base blur + pulse amplitude */
   errorGlowBase: 8,
   errorGlowPulse: 4,
-  /** Spinning ring extra radius beyond card half-size */
-  spinRingPadding: 4,
-  spinSpeed: 3,
-  spinArc: Math.PI * 1.2,
+  /** The light that travels around a running card: its length and gap, and px per second */
+  runDash: [28, 60],
+  runDashSpeed: 70,
   /** Error detail font size */
   errorFontSize: 6,
   /** Token cost font size */

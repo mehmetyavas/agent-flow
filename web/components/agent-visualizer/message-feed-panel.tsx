@@ -195,7 +195,7 @@ export function MessageFeedPanel({
         style={{ top: 48, left: 12, zIndex: Z.info, pointerEvents: 'auto' }}
         onClick={() => setExpanded(true)}
       >
-        <div className="glass-card px-3 py-2 flex items-center gap-2" style={{ maxWidth: 320 }}>
+        <div className="glass-card px-3 py-2 flex items-center gap-2" style={{ maxWidth: 'min(320px, calc(100vw - 24px))' }}>
           <div className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: role.text }} />
           <span className="text-[9px] font-mono font-semibold shrink-0" style={{ color: COLORS.textPrimary }}>
             {agentName.length > COLLAPSED_AGENT_NAME_MAX ? agentName.slice(0, COLLAPSED_AGENT_NAME_MAX) + '..' : agentName}
@@ -217,7 +217,7 @@ export function MessageFeedPanel({
       style={{ top: 48, left: 12, zIndex: Z.info, pointerEvents: 'auto' }}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="glass-card flex flex-col" style={{ width: 320, maxHeight: 420 }}>
+      <div className="glass-card flex flex-col" style={{ width: 'min(320px, calc(100vw - 24px))', maxHeight: 420 }}>
         {/* Header */}
         <div className="flex items-center justify-between px-3 pt-2 pb-1">
           <span className="text-[10px] font-mono font-semibold tracking-wider" style={{ color: COLORS.textPrimary }}>
@@ -363,7 +363,7 @@ function MessageRow({ message, agentId, agentName, showAgent, isSelected, onClic
           {roleLabel}
         </span>
         {showAgent && (
-          <span className="text-[9px] font-mono" style={{ color: COLORS.textMuted }}>
+          <span className="text-[9px] font-mono truncate min-w-0" style={{ color: COLORS.textMuted }}>
             {agentName}
           </span>
         )}

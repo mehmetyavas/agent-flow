@@ -107,10 +107,10 @@ function LiveControlBar({
 
   return (
     <div
-      className="absolute bottom-4 left-4 right-4 mx-auto"
+      className="absolute bottom-3 left-3 right-3 mx-auto"
       style={{ pointerEvents: 'auto', maxWidth: POPUP.controlBarMaxWidth, zIndex: Z.controlBar }}
     >
-      <div className="glass-card px-5 py-3 flex items-center gap-3">
+      <div className="glass-card control-bar flex items-center gap-3">
         {/* LIVE badge */}
         <div className="flex items-center gap-1.5 shrink-0">
           <span
@@ -122,7 +122,7 @@ function LiveControlBar({
             }}
           />
           <span className="text-[10px] font-mono font-semibold tracking-wider" style={{ color: COLORS.liveText }}>
-            LIVE
+            CANLI
           </span>
         </div>
 
@@ -156,7 +156,7 @@ function LiveControlBar({
             color: COLORS.textPrimary,
           }}
         >
-          ⏸ Review
+          ⏸ Geri sar
         </button>
       </div>
     </div>
@@ -198,10 +198,10 @@ function ReviewControlBar({
 
   return (
     <div
-      className="absolute bottom-4 left-4 right-4 mx-auto"
+      className="absolute bottom-3 left-3 right-3 mx-auto"
       style={{ pointerEvents: 'auto', maxWidth: POPUP.controlBarMaxWidth, zIndex: Z.controlBar }}
     >
-      <div className="glass-card px-5 py-3 flex items-center gap-3">
+      <div className="glass-card control-bar flex items-center gap-3">
         {/* Play/Pause */}
         <button
           onClick={onPlayPause}
@@ -299,7 +299,7 @@ function ReviewControlBar({
               color: COLORS.liveText,
             }}
           >
-            ▶ LIVE
+            ▶ Canlıya dön
           </button>
         )}
 

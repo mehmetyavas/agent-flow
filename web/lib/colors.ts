@@ -43,8 +43,8 @@ export const COLORS = {
   // UI Chrome
   nodeInterior: 'rgba(10, 15, 40, 0.5)',
   textPrimary: '#aaeeff',
-  textDim: '#66ccff90',
-  textMuted: '#66ccff50',
+  textDim: '#9fd4f2c0',
+  textMuted: '#9fd4f294',
 
   // Glass card
   glassBg: 'rgba(10, 15, 30, 0.7)',
@@ -121,6 +121,7 @@ export const COLORS = {
   costActiveBg: 'rgba(102, 255, 170, 0.15)',
 
   // Canvas drawing — bubble base colors (partial rgba, alpha appended at draw time)
+  bubbleBack: '#0a1020f2',
   bubbleThinkingBase: 'rgba(140, 100, 200,',
   bubbleUserBase: 'rgba(200, 160, 80,',
   bubbleAssistantBase: 'rgba(80, 160, 220,',

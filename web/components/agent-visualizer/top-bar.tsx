@@ -5,7 +5,9 @@ import { Z } from "@/lib/agent-types"
 import { COLORS } from "@/lib/colors"
 import { formatTokens } from "@/lib/utils"
 import { agentCost } from "./canvas/draw-cost"
+import { ALL_SESSIONS } from "@/lib/all-sessions"
 import { SessionTabs } from "./session-tabs"
+import { Popover } from "./popover"
 import type { SessionInfo, ConnectionStatus } from "@/lib/bridge-types"
 
 // ─── Mute/Unmute SVG Icons ───────────────────────────────────────────────────
@@ -32,28 +34,25 @@ function UnmutedIcon() {
 
 // ─── Toggle Button ──────────────────────────────────────────────────────────
 
-function ToggleButton({ active, onClick, children, style, activeColor }: {
+function ToggleButton({ active, onClick, children, label }: {
   active: boolean
   onClick: () => void
   children: React.ReactNode
-  style?: React.CSSProperties
-  activeColor?: { bg: string; text: string }
+  label?: string
 }) {
   return (
-    <button
-      onClick={onClick}
-      className="px-1.5 py-0.5 rounded transition-all"
-      style={{
-        background: active ? (activeColor?.bg ?? COLORS.toggleActive) : COLORS.toggleInactive,
-        border: `1px solid ${COLORS.toggleBorder}`,
-        color: active ? (activeColor?.text ?? COLORS.holoBright) : COLORS.textMuted,
-        ...style,
-      }}
-    >
+    <button type="button" onClick={onClick} aria-pressed={active} aria-label={label} title={label} className="bar-button">
       {children}
     </button>
   )
 }
+
+/** Rough width of the session tabs, to know when a menu is the better fit */
+const tabsWidth = (sessions: SessionInfo[]) =>
+  sessions.reduce((sum, s) => sum + Math.min(18, s.label.length) * 6.7 + 50, 90)
+/** Below this the lesser controls go into a menu */
+const FULL_BAR = 1180
+const CONTROLS_W = { full: 800, short: 330 }
 
 // ─── Connection Status Indicator ────────────────────────────────────────────
 
@@ -83,6 +82,7 @@ export interface TopBarProps {
   sessionsWithActivity: Set<string>
   onSelectSession: (id: string) => void
   onCloseSession: (id: string) => void
+  onRenameSession: (id: string, name: string) => void
   // Connection
   isVSCode: boolean
   connectionStatus: ConnectionStatus
@@ -98,82 +98,82 @@ export interface TopBarProps {
   onTogglePanel: (panel: 'files' | 'transcript' | 'cost') => void
   onToggleTimeline: () => void
   onToggleMute: () => void
+  /** Present where agents can be started */
+  onNewAgent?: () => void
+  onToggleTasks?: () => void
+  showTasks?: boolean
   /** Dead agents on screen */
   ghostCount: number
   onClearGhosts: () => void
+  windowWidth: number
 }
 
 export const TopBar = memo(function TopBar({
   sessions, selectedSessionId, sessionsWithActivity,
-  onSelectSession, onCloseSession,
+  onSelectSession, onCloseSession, onRenameSession,
   isVSCode, connectionStatus,
   agentCount, totalTokens,
   showFileAttention, showTranscript, showCostOverlay, showTimeline, isMuted,
   onTogglePanel, onToggleTimeline, onToggleMute,
-  ghostCount, onClearGhosts,
+  ghostCount, onClearGhosts, onNewAgent, onToggleTasks, showTasks = false, windowWidth,
 }: TopBarProps) {
-  return (
-    <div className="absolute top-3 left-3 right-3 flex items-center gap-4 font-mono text-[10px]" style={{ zIndex: Z.info }}>
-      {/* Session tabs — scrollable, takes available space */}
-      {sessions.length > 1 && (
-        <div className="min-w-0 flex-shrink overflow-x-auto scrollbar-hide">
-          <SessionTabs
-            sessions={sessions}
-            selectedSessionId={selectedSessionId}
-            sessionsWithActivity={sessionsWithActivity}
-            onSelectSession={onSelectSession}
-            onCloseSession={onCloseSession}
-          />
-        </div>
-      )}
+  const full = windowWidth >= FULL_BAR
+  const asMenu = tabsWidth(sessions) > windowWidth - (full ? CONTROLS_W.full : CONTROLS_W.short)
+  const selected = selectedSessionId === ALL_SESSIONS || !selectedSessionId
+    ? `Hepsi (${sessions.length})` : sessions.find(s => s.id === selectedSessionId)?.label ?? ''
+  const tabs = (vertical: boolean, done?: () => void) => (
+    <SessionTabs
+      sessions={sessions}
+      selectedSessionId={selectedSessionId}
+      sessionsWithActivity={sessionsWithActivity}
+      onSelectSession={id => { onSelectSession(id); done?.() }}
+      onCloseSession={onCloseSession}
+      onRenameSession={onRenameSession}
+      vertical={vertical}
+    />
+  )
 
-      {/* Spacer pushes info to the right */}
+  const stats = (
+    <span className="whitespace-nowrap tabular-nums">
+      {agentCount} ajan · {formatTokens(totalTokens)} token
+      <span style={{ color: COLORS.complete + 'b0', marginLeft: 6 }}>~${agentCost(totalTokens).toFixed(2)}</span>
+    </span>
+  )
+  const extras = (
+    <>
+      <ToggleButton active={showFileAttention} onClick={() => onTogglePanel('files')}>Dosyalar</ToggleButton>
+      <ToggleButton active={showTranscript} onClick={() => onTogglePanel('transcript')}>Sohbet</ToggleButton>
+      <ToggleButton active={showCostOverlay} onClick={() => onTogglePanel('cost')}>Maliyet</ToggleButton>
+      <ToggleButton active={showTimeline} onClick={onToggleTimeline}>Zaman çizgisi</ToggleButton>
+      <ToggleButton active={!isMuted} onClick={onToggleMute} label={isMuted ? 'Sesi aç' : 'Sesi kapat'}>
+        {isMuted ? <MutedIcon /> : <UnmutedIcon />}
+      </ToggleButton>
+    </>
+  )
+  const clear = ghostCount > 0 && (
+    <button type="button" className="bar-button" onClick={onClearGhosts} aria-label={`Biten ${ghostCount} ajanı ekrandan kaldır`}>
+      Bitenleri temizle ({ghostCount})
+    </button>
+  )
+
+  return (
+    <div className="absolute top-3 left-3 right-3 flex items-center gap-2 font-mono text-[11px]" style={{ zIndex: Z.topBar, color: COLORS.textDim }}>
+      {sessions.length > 1 && (asMenu
+        ? <Popover name="Oturum seç" label={<><span className="truncate">{selected}</span><span aria-hidden>▾</span></>}>{close => tabs(true, close)}</Popover>
+        : tabs(false))}
+
       <div className="flex-1" />
 
-      {/* Right-side info/controls */}
-      <div className="flex items-center gap-4 flex-shrink-0" style={{ color: COLORS.textMuted }}>
+      <div className="flex items-center gap-2 flex-shrink-0">
         {isVSCode && <ConnectionIndicator status={connectionStatus} />}
-        {ghostCount > 0 && (
-          <button
-            type="button"
-            onClick={onClearGhosts}
-            aria-label={`Biten ${ghostCount} ajanı ekrandan kaldır`}
-            className="px-1.5 py-0.5 rounded transition-all"
-            style={{ background: COLORS.toggleInactive, border: `1px solid ${COLORS.toggleBorder}`, color: COLORS.textMuted }}
-          >
-            Bitenleri temizle ({ghostCount})
-          </button>
+        {full && stats}
+        {onNewAgent && <button type="button" className="bar-button bar-button-strong" onClick={onNewAgent}>＋ Ajan</button>}
+        {onToggleTasks && <ToggleButton active={showTasks} onClick={onToggleTasks}>Görevler</ToggleButton>}
+        {full ? <>{clear}{extras}</> : (
+          <Popover name="Diğer seçenekler" align="right" label="⋯">
+            {() => <div className="flex flex-col gap-1"><div className="px-2 py-1">{stats}</div>{clear}{extras}</div>}
+          </Popover>
         )}
-        <span>{agentCount} agents</span>
-        <span>
-          {formatTokens(totalTokens)} tokens
-          <span style={{ color: COLORS.complete + '65', marginLeft: 4 }}>
-            ~${agentCost(totalTokens).toFixed(2)}
-          </span>
-        </span>
-
-        {/* Mutually exclusive panel group */}
-        <div className="flex items-center gap-1 px-1 py-0.5 rounded" style={{
-          background: COLORS.holoBg03,
-          border: `1px solid ${COLORS.holoBorder06}`,
-        }}>
-          <ToggleButton active={showFileAttention} onClick={() => onTogglePanel('files')} style={{ background: showFileAttention ? undefined : 'transparent', border: 'none' }}>Files</ToggleButton>
-          <ToggleButton active={showTranscript} onClick={() => onTogglePanel('transcript')} style={{ background: showTranscript ? undefined : 'transparent', border: 'none' }}>Chat</ToggleButton>
-          <ToggleButton
-            active={showCostOverlay}
-            onClick={() => onTogglePanel('cost')}
-            activeColor={{ bg: COLORS.costActiveBg, text: COLORS.complete }}
-            style={{ background: showCostOverlay ? undefined : 'transparent', border: 'none' }}
-          >
-            $Cost
-          </ToggleButton>
-        </div>
-
-        {/* Independent toggles */}
-        <ToggleButton active={showTimeline} onClick={onToggleTimeline}>Timeline</ToggleButton>
-        <ToggleButton active={!isMuted} onClick={onToggleMute} style={{ border: `1px solid ${COLORS.toggleBorder}` }}>
-          {isMuted ? <MutedIcon /> : <UnmutedIcon />}
-        </ToggleButton>
       </div>
     </div>
   )

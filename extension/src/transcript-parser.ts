@@ -21,9 +21,11 @@ import {
   ORCHESTRATOR_NAME,
   FAILED_RESULT_MAX,
   SYSTEM_CONTENT_PREFIXES,
+  REPORT_MAX,
   generateSubagentFallbackName,
   resolveSubagentChildName,
 } from './constants'
+import { AgentHistory } from './agent-history'
 import { summarizeInput, summarizeResult, extractInputData, detectError, buildDiscovery } from './tool-summarizer'
 import { estimateTokensFromContent, estimateTokensFromText } from './token-estimator'
 import { createLogger } from './logger'
@@ -112,6 +114,23 @@ function xmlTag(text: string, tag: string): string | undefined {
 
 const LAUNCH_PATTERN = launchPattern()
 
+/** Upper bound for a title; views shorten it further where they draw it */
+const TITLE_MAX = 200
+
+/** Apply a `custom-title` / `ai-title` line; true when the shown title changed */
+function applyTitle(entry: Record<string, unknown>, session: WatchedSession): boolean {
+  const clean = (v: unknown) => typeof v === 'string' ? v.trim().slice(0, TITLE_MAX) : ''
+  if (entry.type === 'custom-title') session.customTitle = clean(entry.customTitle)
+  else if (entry.type === 'ai-title') session.aiTitle = clean(entry.aiTitle)
+  else return false
+  const title = session.customTitle || session.aiTitle
+  if (!title) return false
+  session.labelSet = true
+  if (title === session.label) return false
+  session.label = title
+  return true
+}
+
 /** Parse a `<task-notification>` block (sent when a background task stops). */
 export function parseTaskNotification(text: string): { toolUseId: string; status: string; summary: string } | null {
   if (!text.startsWith(TASK_NOTIFICATION_PREFIX)) return null
@@ -193,6 +212,19 @@ export class TranscriptParser {
       return
     }
 
+    const own = sessionId ? this.delegate.getSession(sessionId) : undefined
+    if (own && sessionId && agentName === ORCHESTRATOR_NAME && applyTitle(parsed, own)) {
+      this.delegate.fireSessionLifecycle({ type: 'updated', sessionId, label: own.label })
+    }
+
+    if (own && sessionId && typeof parsed.cwd === 'string' && parsed.cwd) {
+      const folders = (own.agentFolders ??= new Map())
+      if (folders.get(agentName) !== parsed.cwd) {
+        folders.set(agentName, parsed.cwd)
+        this.delegate.emit({ time: this.delegate.elapsed(sessionId), type: 'agent_cwd', payload: { agent: agentName, cwd: parsed.cwd } }, sessionId)
+      }
+    }
+
     // Handle inline subagent progress events (newer Claude Code versions)
     if (parsed.type === 'progress') {
       this.handleProgressEvent(parsed, sessionId)
@@ -203,7 +235,12 @@ export class TranscriptParser {
     // acted on; background Bash and other tasks send the same block. The text
     // itself is still filtered below as system-injected content.
     const notification = lineTaskNotification(parsed)
-    if (notification) { this.handleTaskNotification(notification, sessionId) }
+    // The history goes first: it knows a report that came apart from its notification
+    if (own && sessionId) { this.emitHistory(own, sessionId, (own.history ??= new AgentHistory()).read(parsed, notification)) }
+    if (notification) {
+      const report = own?.history?.reportOf(notification.toolUseId)
+      this.handleTaskNotification({ ...notification, summary: report ?? notification.summary }, sessionId)
+    }
 
     // Only process actual conversation entries (user/assistant turns)
     if (parsed.type !== 'user' && parsed.type !== 'assistant') {
@@ -439,7 +476,7 @@ export class TranscriptParser {
         // Clean up inline subagent tracking state
         this.subagentChildNames.delete(block.tool_use_id)
         this.inlineSubagentState.delete(block.tool_use_id)
-        this.emitSubagentFinished(childName, agentName, result, sessionId)
+        this.emitSubagentFinished(childName, agentName, userContentText(block.content as TranscriptEntry['message']['content']) || result, sessionId)
       }
     }
 
@@ -486,7 +523,7 @@ export class TranscriptParser {
     this.delegate.emit({
       time: this.delegate.elapsed(sessionId),
       type: 'subagent_return',
-      payload: { child: childName, parent, summary: summary.slice(0, ARGS_MAX) },
+      payload: { child: childName, parent, summary: summary.slice(0, REPORT_MAX) },
     }, sessionId)
     this.delegate.emit({
       time: this.delegate.elapsed(sessionId),
@@ -638,6 +675,10 @@ export class TranscriptParser {
           // <task-notification> that arrives later can complete them.
           const notification = lineTaskNotification(entry as unknown as Record<string, unknown>)
           if (notification) { this.backgroundSubagents.delete(notification.toolUseId) }
+          applyTitle(entry as unknown as Record<string, unknown>, session)
+          const cwd = (entry as unknown as { cwd?: unknown }).cwd
+          if (typeof cwd === 'string' && cwd) (session.agentFolders ??= new Map()).set(ORCHESTRATOR_NAME, cwd)
+          ;(session.history ??= new AgentHistory()).read(entry as unknown as Record<string, unknown>, notification)
           // Build dedup sets for tool_use blocks and messages + accumulate token counts
           const isUser = entry.message?.role === 'user' || entry.message?.role === 'human'
           if (entry.message && Array.isArray(entry.message.content)) {
@@ -718,6 +759,12 @@ export class TranscriptParser {
       log.error('Pre-scan failed:', err)
       return []
     }
+  }
+
+  /** Report past sub-agent work: all of it on attach, then only what changed */
+  emitHistory(session: WatchedSession, sessionId: string, jobs = session.history?.all() ?? []): void {
+    if (jobs.length === 0) return
+    this.delegate.emit({ time: this.delegate.elapsed(sessionId), type: 'agent_history', payload: { jobs } }, sessionId)
   }
 
   /** Emit message events for pre-existing transcript entries (catch-up on session detection).

@@ -9,6 +9,7 @@ export function useKeyboardShortcuts(actions: {
   toggleStats: () => void
   toggleCostOverlay: () => void
   zoomToFit: () => void
+  toggleAlone: () => void
   clearSelection: () => void
   deselectAgent: () => void
   closeTranscript: () => void
@@ -34,6 +35,10 @@ export function useKeyboardShortcuts(actions: {
           break
         case 'F':
           a.zoomToFit()
+          break
+        case 'z':
+        case 'Z':
+          if (!e.metaKey && !e.ctrlKey) a.toggleAlone()
           break
         case 't':
         case 'T':

@@ -1,6 +1,7 @@
 import { ToolCallNode } from '@/lib/agent-types'
 import { COLORS, withAlpha } from '@/lib/colors'
 import { TOOL_MAX_CARD_W, TOOL_DRAW } from '@/lib/canvas-constants'
+import { toolTitle } from '@/lib/utils'
 import { truncateText } from './draw-misc'
 import { measureTextCached } from './render-cache'
 
@@ -19,7 +20,7 @@ export function drawToolCalls(
     ctx.globalAlpha = tool.opacity
 
     ctx.font = `${TOOL_DRAW.fontSize}px monospace`
-    const toolLabel = `${tool.toolName}: ${tool.args}`
+    const toolLabel = `${toolTitle(tool.toolName)}: ${tool.args}`
     const label = truncateText(ctx, toolLabel, TOOL_MAX_CARD_W - 12)
     const textWidth = Math.min(measureTextCached(ctx, label) + 12, TOOL_MAX_CARD_W)
     const cardW = Math.max(60, textWidth)
@@ -47,16 +48,17 @@ export function drawToolCalls(
     ctx.lineWidth = isError ? 2 : isSelected ? 1.5 : 1
     ctx.stroke()
 
-    ctx.shadowBlur = 0
-
-    // Spinning ring
+    // Running: a short light travels around the card
     if (isRunning) {
-      ctx.beginPath()
-      ctx.arc(tool.x, tool.y, Math.max(cardW, cardH) / 2 + TOOL_DRAW.spinRingPadding, time * TOOL_DRAW.spinSpeed, time * TOOL_DRAW.spinSpeed + TOOL_DRAW.spinArc)
-      ctx.strokeStyle = COLORS.tool + '50'
+      ctx.setLineDash(TOOL_DRAW.runDash)
+      ctx.lineDashOffset = -time * TOOL_DRAW.runDashSpeed
+      ctx.strokeStyle = COLORS.tool
       ctx.lineWidth = 1.5
       ctx.stroke()
+      ctx.setLineDash([])
     }
+
+    ctx.shadowBlur = 0
 
     // Crack lines for errors
     if (isError) {
@@ -84,7 +86,7 @@ export function drawToolCalls(
       ctx.fillText(truncatedLabel, tool.x, tool.y)
     } else if (isError) {
       ctx.fillStyle = COLORS.error
-      ctx.fillText(truncateText(ctx, `${tool.toolName}: FAILED`, cardW - 8), tool.x, tool.y - TOOL_DRAW.twoLineOffset)
+      ctx.fillText(truncateText(ctx, `${toolTitle(tool.toolName)}: hata`, cardW - 8), tool.x, tool.y - TOOL_DRAW.twoLineOffset)
       ctx.font = `${TOOL_DRAW.errorFontSize}px monospace`
       ctx.fillStyle = COLORS.error + 'aa'
       ctx.fillText(truncateText(ctx, tool.errorMessage || tool.result || '', cardW - 8), tool.x, tool.y + TOOL_DRAW.twoLineOffset + 2)

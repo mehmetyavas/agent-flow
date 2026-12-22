@@ -7,7 +7,7 @@ import {
   type TimelineBlock,
 } from '@/lib/agent-types'
 import type { SimulationState, ConversationMessage } from './types'
-import { handleAgentSpawn, handleAgentComplete, handleAgentIdle, handleAgentLabel, handleAgentDismiss, handlePermissionRequested, handleModelDetected } from './handle-agent-events'
+import { handleAgentSpawn, handleAgentComplete, handleAgentIdle, handleAgentLabel, handleAgentCwd, handleAgentDismiss, handlePermissionRequested, handleModelDetected } from './handle-agent-events'
 import { handleToolCallStart, handleToolCallEnd } from './handle-tool-events'
 import { handleMessage, handleContextUpdate } from './handle-message-events'
 import { handleSubagentDispatch, handleSubagentReturn } from './handle-subagent-events'
@@ -74,6 +74,7 @@ export function processEvent(event: SimulationEvent, prev: SimulationState, ctx:
         case 'agent_spawn':       handleAgentSpawn(event.payload, prev.currentTime, state, ctx); break
         case 'agent_complete':    handleAgentComplete(event.payload, prev.currentTime, state, ctx); break
         case 'agent_dismiss':     handleAgentDismiss(event.payload, state); break
+        case 'agent_cwd':         handleAgentCwd(event.payload, state); break
         case 'agent_label':       handleAgentLabel(event.payload, state); break
         case 'agent_idle':        handleAgentIdle(event.payload, state); break
         case 'model_detected':    handleModelDetected(event.payload, state, ctx); break

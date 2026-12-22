@@ -2,6 +2,7 @@
 
 import { POPUP } from '@/lib/agent-types'
 import { COLORS } from '@/lib/colors'
+import { toolTitle } from '@/lib/utils'
 import { ToolContentRenderer } from './tool-content-renderer'
 import { PanelHeader, DetailPopup } from './shared-ui'
 
@@ -29,10 +30,10 @@ export function ToolDetailPopup({ tool, position, onClose }: ToolDetailPopupProp
           {tool.state === 'running' ? '⚙' : '✓'}
         </span>
         <span className="text-[11px] font-mono font-semibold" style={{ color: COLORS.tool_calling }}>
-          {tool.toolName}
+          {toolTitle(tool.toolName)}
         </span>
-        <span className="text-[9px] font-mono capitalize" style={{ color: stateColor + '90' }}>
-          {tool.state}
+        <span className="text-[9px] font-mono" style={{ color: stateColor + '90' }}>
+          {tool.state === 'running' ? 'sürüyor' : tool.state === 'error' ? 'hata' : 'bitti'}
         </span>
       </PanelHeader>
 
@@ -60,7 +61,7 @@ export function ToolDetailPopup({ tool, position, onClose }: ToolDetailPopupProp
             color: COLORS.complete + '90',
           }}
         >
-          <span className="opacity-50 mr-1">Result:</span>
+          <span className="opacity-50 mr-1">Sonuç:</span>
           {tool.result}
         </div>
       )}

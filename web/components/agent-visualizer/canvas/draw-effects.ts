@@ -15,6 +15,10 @@ export interface VisualEffect {
   fromId?: string
   toId?: string
   text?: string
+  /** What was done, below the headline */
+  detail?: string
+  /** `detail` broken into lines, kept from the first drawing */
+  lines?: string[]
 }
 
 export function drawEffects(ctx: CanvasRenderingContext2D, effects: VisualEffect[]) {

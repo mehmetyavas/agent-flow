@@ -11,6 +11,8 @@ export type AgentEventType =
   | 'agent_spawn'
   | 'agent_complete'
   | 'agent_idle'
+  | 'agent_history'
+  | 'agent_cwd'
   | 'message'
   | 'context_update'
   | 'model_detected'
@@ -199,9 +201,15 @@ export interface WatchedSession {
   subagentsDir: string | null
   label: string
   labelSet: boolean
+  /** Names the transcript itself gives the session; the user's wins over the generated one */
+  customTitle?: string
+  aiTitle?: string
+  history?: import('./agent-history').AgentHistory
   model: string | null
   /** Maps agent names to their last emitted model ID — re-emits on model change */
   modelDetectedAgents: Map<string, string>
+  /** Last working folder reported per agent */
+  agentFolders?: Map<string, string>
   permissionTimer: NodeJS.Timeout | null
   permissionEmitted: boolean
   contextBreakdown: {
@@ -211,6 +219,21 @@ export interface WatchedSession {
     reasoning: number
     subagentResults: number
   }
+}
+
+/** One launch (or wake-up) of a sub-agent, for the list of past work */
+export interface AgentJob {
+  id: string
+  /** What the user asked the main agent, rather than a sub-agent's job */
+  kind?: 'request'
+  name: string
+  model?: string
+  status: 'running' | 'done' | 'stopped' | 'error'
+  /** Epoch ms */
+  start: number
+  end?: number
+  task: string
+  summary?: string
 }
 
 // ─── Claude Settings Types ──────────────────────────────────────────────────

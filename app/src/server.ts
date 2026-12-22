@@ -9,6 +9,7 @@ import { exec, execFile } from 'child_process'
 
 import { createRelay } from '../../scripts/relay'
 import { createTelemetryClient } from '../../scripts/telemetry'
+import { createAgentsApi } from './agents/api'
 import { serveStatic } from './static'
 import { isLoopbackHost } from '../../extension/src/request-guard'
 
@@ -31,6 +32,8 @@ export async function startServer(options: ServerOptions) {
 
   const relay = await createRelay({ workspace, verbose: options.verbose, telemetry })
 
+  const agents = createAgentsApi()
+
   const server = http.createServer((req, res) => {
     // Reject DNS-rebinding requests, which reach 127.0.0.1 under a foreign Host.
     if (!isLoopbackHost(req.headers.host)) {
@@ -44,9 +47,15 @@ export async function startServer(options: ServerOptions) {
       return relay.handleSSE(req, res)
     }
 
+    // Agents started from the page
+    if (req.url?.startsWith('/api/')) {
+      void agents.handle(req, res)
+      return
+    }
+
     // Static files (UI)
     if (req.method === 'GET') {
-      return serveStatic(req, res)
+      return serveStatic(req, res, agents.key)
     }
 
     res.writeHead(404)
@@ -72,6 +81,7 @@ export async function startServer(options: ServerOptions) {
     shuttingDown = true
     server.close()
     relay.dispose()
+    agents.dispose()
     void telemetry.dispose().finally(() => process.exit(0))
   }
   process.on('SIGINT', cleanup)

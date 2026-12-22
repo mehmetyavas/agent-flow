@@ -3,6 +3,7 @@ import { LAYOUT, TEAM } from '@/lib/canvas-constants'
 import { ghostIds, deadSessions, sessionKey } from '@/lib/finished-agents'
 import { sessionGroups } from '@/lib/all-sessions'
 import { groupTeams } from '@/lib/teams'
+import { orbit, type OrbitNode } from './orbit'
 import type { ForceNode, SimulationState } from './types'
 
 /** Push agents that are not in a team out of that team's bubble */
@@ -41,9 +42,10 @@ interface Unit extends Circle { ids: string[]; parentId: string | null; team: bo
 
 /**
  * Lay the graph out by moving the agents themselves: the force simulation's manual
- * ticks never write positions back. Three rules, none of which feeds another:
- * overlapping teams of one session push apart; lone agents and teams are drawn
- * toward their parent only as far as nothing is in the way; sessions travel to
+ * ticks never write positions back. The rules, none of which feeds another:
+ * working agents and teams stand around their parent at equal angles; finished
+ * ones do so only while nothing is working there, else they are drawn toward it
+ * as far as nothing is in the way; sessions travel to
  * places that depend on their size alone, live ones packed in the middle and dead
  * ones around them. Live and dead never take room from each other. Anything
  * holding a pinned agent stays put.
@@ -83,6 +85,8 @@ export function separateBubbles(
   for (let i = 0; i < groups.length; i++) {
     for (let j = i + 1; j < groups.length; j++) {
       const g = groups[i], h = groups[j]
+      // Working teams have places of their own; only one the user moved can be in the way
+      if (!g.ghost && !g.fixed && !h.fixed && agents.has(g.parentId) && agents.has(h.parentId)) continue
       if ((g.fixed && h.fixed) || g.ghost !== h.ghost || sessionKey(g.ids[0]) !== sessionKey(h.ids[0])) continue
       const a = circle(g.ids), b = circle(h.ids)
       const dx = b.x - a.x, dy = b.y - a.y
@@ -97,7 +101,7 @@ export function separateBubbles(
     }
   }
 
-  // ─── Gather toward the parent, as far as there is room ───────────────────
+  // ─── What stands around a parent ─────────────────────────────────────────
   const share = Math.min(1, deltaTime * LAYOUT.pullRate)
   const teamed = new Set(groups.flatMap(g => g.ids))
   const units: Unit[] = [
@@ -114,9 +118,46 @@ export function separateBubbles(
     if (list) list.push(unit)
     else bySession.set(key, [unit])
   }
+  // ─── Equal angles around the parent ──────────────────────────────────────
+  const started = (u: Unit) => Math.min(...u.ids.map(id => agents.get(id)!.spawnTime))
+  const orbiting = new Set<Unit>()
+  for (const list of bySession.values()) {
+    const unitOf = new Map(list.flatMap(u => u.ids.map(id => [id, u] as const)))
+    const nodes = new Map<Unit, OrbitNode>(list.map(u =>
+      [u, { x: u.x, y: u.y, r: u.r + (u.team ? TITLE : 0), fixed: isFixed(u.ids), children: [] }]))
+    const childrenOf = new Map<Unit, Unit[]>()
+    const roots: Unit[] = []
+    for (const u of [...list].sort((a, b) => started(a) - started(b))) {
+      const parent = u.parentId ? unitOf.get(u.parentId) : undefined
+      if (!parent || parent === u) roots.push(u)
+      else childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), u])
+    }
+    for (const [parent, children] of childrenOf) {
+      const working = children.filter(c => !c.ghost)
+      const around = working.length > 0 ? working : children.length <= LAYOUT.maxGhostOrbit ? children : []
+      nodes.get(parent)!.children = around.map(c => nodes.get(c)!)
+    }
+    for (const root of roots) {
+      const places = orbit(nodes.get(root)!, LAYOUT.orbitGap)
+      for (const u of list) {
+        const to = places.get(nodes.get(u)!)
+        if (!to) continue
+        orbiting.add(u)
+        if (isFixed(u.ids)) continue
+        const dx = to.x - u.x, dy = to.y - u.y
+        const left = Math.hypot(dx, dy)
+        if (left <= 0.5) continue
+        const part = left < 2 ? 1 : share
+        shift(u.ids, dx * part, dy * part)
+        u.x += dx * part; u.y += dy * part
+      }
+    }
+  }
+
+  // ─── The rest gathers toward the parent, as far as there is room ─────────
   for (const unit of units) {
     const parent = unit.parentId ? pos.get(unit.parentId) : undefined
-    if (!parent || isFixed(unit.ids)) continue
+    if (!parent || orbiting.has(unit) || isFixed(unit.ids)) continue
     const dx = parent.x - unit.x, dy = parent.y - unit.y
     const d = Math.hypot(dx, dy)
     const others = bySession.get(sessionKey(unit.ids[0]))!.filter(o => o !== unit && (unit.ghost || !o.ghost))

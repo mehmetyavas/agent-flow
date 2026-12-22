@@ -42,6 +42,8 @@ esbuild.buildSync({
   banner: {
     js: '#!/usr/bin/env node',
   },
+  // Native module: stays in node_modules
+  external: ['node-pty'],
   sourcemap: false,
   logLevel: 'warning',
 })

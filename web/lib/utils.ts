@@ -29,6 +29,11 @@ function claudeLabel(family: string, major: string, minor?: string): string {
 }
 
 /** Format a raw model ID for display (e.g. 'claude-opus-4-6-20250514' → 'Opus 4.6'). */
+/** Tool name as people know it: MCP tools lose their server prefix */
+export function toolTitle(name: string): string {
+  return /^mcp__.+?__(.+)$/.exec(name)?.[1].replace(/_/g, ' ') ?? name
+}
+
 export function formatModelName(model: string): string {
   const base = model
     .replace(PROVIDER_PREFIX, '')

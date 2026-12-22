@@ -11,6 +11,12 @@ export function parseOutcome(summary: string): AgentOutcome {
   return 'done'
 }
 
+/** The report as plain running text, or '' when it says nothing */
+export function reportText(summary: string): string {
+  const text = summary.replace(/^\[\w+\]\s*/, '').replace(/```\w*|\*\*|`|^#+ |^[-*] /gm, '').replace(/\s+/g, ' ').trim()
+  return text === 'workflow run finished' ? '' : text
+}
+
 export function handleSubagentDispatch(
   payload: Record<string, unknown>,
   currentTime: number,
@@ -40,7 +46,7 @@ export function handleSubagentReturn(
   const eid = edgeId(parentName, childName)
   const summary = asString(payload.summary)
   const child = state.agents.get(childName)
-  if (child) state.agents.set(childName, { ...child, outcome: parseOutcome(summary) })
+  if (child) state.agents.set(childName, { ...child, outcome: parseOutcome(summary), report: reportText(summary) })
 
   state.particles.push({
     id: `p-ret-${currentTime}-${eid}`,

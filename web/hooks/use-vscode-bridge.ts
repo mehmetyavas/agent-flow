@@ -3,14 +3,17 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { vscodeBridge, type ConnectionStatus, type AgentEvent, type SessionInfo } from '@/lib/vscode-bridge'
 import { SimulationEvent } from '@/lib/agent-types'
+import { jobsFromEvents, mergeJobs, requestsFromEvents } from '@/lib/job-history'
+import type { AgentJob } from '@/lib/bridge-types'
+import { eventStaysClosed, loadClosed, saveClosed, staysClosed, withClosedAgents, type Closed } from '@/lib/closed-agents'
 import { ALL_SESSIONS, mergeSessions, scopedId, sessionOf, toSharedEvent, unscoped } from '@/lib/all-sessions'
 
 /** Wait for the replayed histories before merging them, so they play in order */
 const MERGE_DELAY_MS = 400
 
-function labelEvent(session: SessionInfo): SimulationEvent {
+function labelEvent(session: SessionInfo, time = 0): SimulationEvent {
   return {
-    time: 0, type: 'agent_label', sessionId: ALL_SESSIONS,
+    time, type: 'agent_label', sessionId: ALL_SESSIONS,
     payload: { name: scopedId(session.id, 'orchestrator'), label: session.label },
   }
 }
@@ -30,6 +33,8 @@ interface BridgeHookResult {
   bridgeOpenFile: (filePath: string, line?: number) => void
   /** Clear dead agents (ids as on the canvas) off the screen */
   dismissAgents: (ids: string[]) => void
+  /** Every sub-agent job of a session, finished and cleared ones included */
+  getJobs: (sessionId: string) => AgentJob[]
   /** Known sessions from the extension */
   sessions: SessionInfo[]
   /** Currently selected session ID */
@@ -46,8 +51,12 @@ interface BridgeHookResult {
   sessionsWithActivity: Set<string>
   /** Changes when the shared view has to be rebuilt (a session was closed or came back) */
   sharedViewVersion: number
-  /** Remove a session from the list */
-  removeSession: (sessionId: string) => void
+  /** Close a session on this screen. `live`: it keeps running, so only showClosed brings it back */
+  removeSession: (sessionId: string, live?: boolean) => void
+  /** How many sessions are closed on this screen */
+  closedCount: number
+  /** Bring every closed session back */
+  showClosed: () => void
 }
 
 /**
@@ -78,11 +87,22 @@ export function useVSCodeBridge(): BridgeHookResult {
   const sessionSwitchPendingRef = useRef(false)
   const [sessionsWithActivity, setSessionsWithActivity] = useState<Set<string>>(new Set())
 
+  /** Past work per session; kept apart from the events so it never spawns anything */
+  const jobsRef = useRef<Map<string, Map<string, AgentJob>>>(new Map())
+  /** Last answer of getJobs by session, reused until something new comes in */
+  const jobListRef = useRef<Map<string, { key: string; jobs: AgentJob[] }>>(new Map())
+  const jobsVersionRef = useRef(0)
+
   /** Shown sessions by id; a ref because events arrive between renders */
   const knownSessionsRef = useRef<Map<string, SessionInfo>>(new Map())
   const mergeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sharedBaseRef = useRef(0)
   const [sharedViewVersion, setSharedViewVersion] = useState(0)
+  /** Sessions the relay knows but the user closed here */
+  const dismissedSessionsRef = useRef<Map<string, SessionInfo>>(new Map())
+  const [closedCount, setClosedCount] = useState(0)
+  const closedRef = useRef<Closed | null>(null)
+  const closed = useCallback(() => closedRef.current ??= loadClosed(), [])
 
   /** Merge every shown session into pending, replacing what is there */
   const flushShared = useCallback(() => {
@@ -94,11 +114,15 @@ export function useVSCodeBridge(): BridgeHookResult {
       sharedBaseRef.current = Math.min(...shown.map(s => s.startTime))
       sessionSwitchPendingRef.current = false
       pendingEventsRef.current.length = 0
-      for (const e of mergeSessions(shown, sessionEventsRef.current, sharedBaseRef.current)) pendingEventsRef.current.push(e)
-      pendingEventsRef.current.push(...shown.map(labelEvent))
+      const histories = new Map(shown.map(s => [s.id, withClosedAgents(sessionEventsRef.current.get(s.id) ?? [], s, closed())]))
+      for (const e of mergeSessions(shown, histories, sharedBaseRef.current)) pendingEventsRef.current.push(e)
+      // Labelled as of now: this brings the clock past the history, or its cards
+      // and messages would look new until the next live event
+      const now = (Date.now() - sharedBaseRef.current) / 1000
+      pendingEventsRef.current.push(...shown.map(s => labelEvent(s, now)))
       setEventVersion(v => v + 1)
     }, MERGE_DELAY_MS)
-  }, [])
+  }, [closed])
 
   // Connect to standalone dev relay server via SSE when not in VS Code
   useEffect(() => {
@@ -156,6 +180,16 @@ export function useVSCodeBridge(): BridgeHookResult {
         sessionId: event.sessionId,
       }
 
+      if (event.type === 'agent_history') {
+        if (!event.sessionId) return
+        const jobs = jobsRef.current.get(event.sessionId) ?? new Map<string, AgentJob>()
+        mergeJobs(jobs, event.payload.jobs)
+        jobsRef.current.set(event.sessionId, jobs)
+        jobsVersionRef.current++
+        setEventVersion(v => v + 1)
+        return
+      }
+
       // Always buffer by session (for replay on session switch)
       if (event.sessionId) {
         const buf = sessionEventsRef.current.get(event.sessionId) || []
@@ -194,18 +228,17 @@ export function useVSCodeBridge(): BridgeHookResult {
       }
 
       // Re-add dismissed sessions when new events arrive
-      if (event.sessionId && dismissedSessionsRef.current.has(event.sessionId)) {
-        const saved = dismissedSessionsRef.current.get(event.sessionId)
-        dismissedSessionsRef.current.delete(event.sessionId)
-        if (saved) {
-          knownSessionsRef.current.set(saved.id, saved)
-          if (selectedSessionIdRef.current === ALL_SESSIONS) sessionSwitchPendingRef.current = true
-          setSharedViewVersion(v => v + 1)
-          setSessions(prev => {
-            if (prev.find(s => s.id === saved.id)) return prev
-            return [...prev, { ...saved, status: 'active' as const, lastActivityTime: Date.now() }]
-          })
-        }
+      const saved = event.sessionId && dismissedSessionsRef.current.get(event.sessionId)
+      if (saved && !eventStaysClosed(closed(), saved, event)) {
+        dismissedSessionsRef.current.delete(saved.id)
+        delete closed().sessions[saved.id]
+        saveClosed(closed())
+        setClosedCount(dismissedSessionsRef.current.size)
+        knownSessionsRef.current.set(saved.id, saved)
+        if (selectedSessionIdRef.current === ALL_SESSIONS) sessionSwitchPendingRef.current = true
+        setSharedViewVersion(v => v + 1)
+        setSessions(prev => prev.find(s => s.id === saved.id) ? prev
+          : [...prev, { ...saved, status: 'active' as const, lastActivityTime: Date.now() }])
       }
     })
 
@@ -230,14 +263,19 @@ export function useVSCodeBridge(): BridgeHookResult {
         selectedSessionIdRef.current = null
         pendingEventsRef.current.length = 0
         sessionEventsRef.current.clear()
+        jobsRef.current.clear()
         knownSessionsRef.current.clear()
         setSessionsWithActivity(new Set())
         dismissedSessionsRef.current.clear()
+        setClosedCount(0)
         setEventVersion(v => v + 1)
         return
       }
       if (type === 'list') {
-        const sessionList = data as SessionInfo[]
+        const all = data as SessionInfo[]
+        const sessionList = all.filter(s => !staysClosed(closed(), s.id, s.lastActivityTime))
+        dismissedSessionsRef.current = new Map(all.filter(s => !sessionList.includes(s)).map(s => [s.id, s]))
+        setClosedCount(dismissedSessionsRef.current.size)
         setSessions(sessionList)
         knownSessionsRef.current = new Map(sessionList.map(s => [s.id, s]))
         // Auto-select: prefer active sessions, then most recently active.
@@ -257,6 +295,12 @@ export function useVSCodeBridge(): BridgeHookResult {
         }
       } else if (type === 'started') {
         const session = data as SessionInfo
+        if (staysClosed(closed(), session.id, session.lastActivityTime)) {
+          dismissedSessionsRef.current.set(session.id, session)
+          setClosedCount(dismissedSessionsRef.current.size)
+          return
+        }
+        if (dismissedSessionsRef.current.delete(session.id)) setClosedCount(dismissedSessionsRef.current.size)
         // Resume after inactivity re-sends 'started' for a session we may already
         // be showing. Re-arming the switch for the same id would set
         // sessionSwitchPendingRef without anything ever clearing it (the layout
@@ -349,34 +393,49 @@ export function useVSCodeBridge(): BridgeHookResult {
       return
     }
     sessionSwitchPendingRef.current = false
-    const buffered = sessionEventsRef.current.get(sessionId) || []
+    const session = knownSessionsRef.current.get(sessionId)
+    const events = sessionEventsRef.current.get(sessionId) || []
+    const buffered = session && fromIndex === 0 ? withClosedAgents(events, session, closed()) : events
     pendingEventsRef.current.length = 0
     pendingEventsRef.current.push(...buffered.slice(fromIndex))
     setEventVersion(v => v + 1)
-  }, [flushShared])
+  }, [flushShared, closed])
 
   const getSessionEventCount = useCallback((sessionId: string): number => {
     return sessionEventsRef.current.get(sessionId)?.length ?? 0
   }, [])
 
-  const dismissedSessionsRef = useRef<Map<string, SessionInfo>>(new Map())
-
-  const removeSession = useCallback((sessionId: string) => {
+  const removeSession = useCallback((sessionId: string, live = false) => {
+    const session = knownSessionsRef.current.get(sessionId)
+    if (session) dismissedSessionsRef.current.set(sessionId, session)
+    closed().sessions[sessionId] = { at: Date.now(), live }
+    saveClosed(closed())
+    setClosedCount(dismissedSessionsRef.current.size)
     knownSessionsRef.current.delete(sessionId)
     if (selectedSessionIdRef.current === ALL_SESSIONS) sessionSwitchPendingRef.current = true
     setSharedViewVersion(v => v + 1)
-    setSessions(prev => {
-      const session = prev.find(s => s.id === sessionId)
-      if (session) { dismissedSessionsRef.current.set(sessionId, session) }
-      return prev.filter(s => s.id !== sessionId)
-    })
+    setSessions(prev => prev.filter(s => s.id !== sessionId))
     setSessionsWithActivity(prev => {
       if (!prev.has(sessionId)) return prev
       const next = new Set(prev)
       next.delete(sessionId)
       return next
     })
-  }, [])
+  }, [closed])
+
+  const showClosed = useCallback(() => {
+    const back = [...dismissedSessionsRef.current.values()]
+    dismissedSessionsRef.current.clear()
+    for (const s of back) {
+      knownSessionsRef.current.set(s.id, s)
+      delete closed().sessions[s.id]
+    }
+    saveClosed(closed())
+    setClosedCount(0)
+    setSessions(prev => [...prev, ...back.filter(s => !prev.some(p => p.id === s.id))])
+    if (selectedSessionIdRef.current === ALL_SESSIONS) sessionSwitchPendingRef.current = true
+    setSharedViewVersion(v => v + 1)
+  }, [closed])
 
   /** Take dead agents off the screen. Recorded in the session's history as an event,
    *  so tab switches and rebuilds replay it, and later work brings the agent back. */
@@ -392,12 +451,32 @@ export function useVSCodeBridge(): BridgeHookResult {
       }
       buf.push(event)
       sessionEventsRef.current.set(sessionId, buf)
+      ;(closed().agents[sessionId] ??= {})[unscoped(id)] = Date.now()
       if (sessionSwitchPendingRef.current) continue
       const session = knownSessionsRef.current.get(sessionId)
       if (selected === sessionId) pendingEventsRef.current.push(event)
       else if (selected === ALL_SESSIONS && session) pendingEventsRef.current.push(toSharedEvent(event, session, sharedBaseRef.current))
     }
+    saveClosed(closed())
     setEventVersion(v => v + 1)
+  }, [closed])
+
+  const getJobs = useCallback((sessionId: string): AgentJob[] => {
+    const events = sessionEventsRef.current.get(sessionId) ?? []
+    const told = [...jobsRef.current.get(sessionId)?.values() ?? []]
+    const requests = told.some(j => j.kind === 'request')
+    const subAgents = told.some(j => j.kind !== 'request')
+    const key = `${jobsVersionRef.current}:${requests && subAgents ? '' : events.length}`
+    const cached = jobListRef.current.get(sessionId)
+    if (cached?.key === key) return cached.jobs
+    const startTime = knownSessionsRef.current.get(sessionId)?.startTime ?? Date.now()
+    const jobs = [
+      ...told,
+      ...(requests ? [] : requestsFromEvents(events, startTime)),
+      ...(subAgents ? [] : jobsFromEvents(events, startTime)),
+    ]
+    jobListRef.current.set(sessionId, { key, jobs })
+    return jobs
   }, [])
 
   const bridgeOpenFile = useCallback((filePath: string, line?: number) => {
@@ -421,6 +500,9 @@ export function useVSCodeBridge(): BridgeHookResult {
     sessionsWithActivity,
     sharedViewVersion,
     removeSession,
+    closedCount,
+    showClosed,
     dismissAgents,
+    getJobs,
   }
 }

@@ -1,4 +1,4 @@
-export { truncateText, drawTetherLine } from './draw-misc'
+export { truncateText } from './draw-misc'
 export { drawEffects } from './draw-effects'
 export type { VisualEffect } from './draw-effects'
 export { drawNotices } from './draw-notices'

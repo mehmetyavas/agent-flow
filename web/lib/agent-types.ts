@@ -42,10 +42,18 @@ export interface Agent {
   completeTime?: number
   /** How the last run ended, as reported to the parent */
   outcome?: AgentOutcome
+  /** What it told the parent then */
+  report?: string
   opacity: number
   scale: number
   /** Queued text bubbles shown on canvas — newest pushed to end */
   messageBubbles: MessageBubble[]
+  /** Full working folder, when the runtime tells */
+  cwd?: string
+  /** The program the agent runs in */
+  client?: 'claude' | 'codex' | 'opencode' | 'agy'
+  /** The program's own session id, when it differs from or names more than the tab */
+  runId?: string
 }
 
 export interface MessageBubble {
@@ -159,6 +167,7 @@ export interface SimulationEvent {
   time: number
   type:
     | 'agent_spawn'
+    | 'agent_cwd'
     | 'agent_complete'
     | 'agent_idle'
     | 'message'
@@ -203,6 +212,8 @@ export const CARD = {
 
 export const Z = {
   info: 10,
+  /** Its menus open over the side panels */
+  topBar: 70,
   sidePanel: 40,
   controlBar: 50,
   chatPanel: 50,
@@ -230,7 +241,7 @@ export const ANIM = {
   dragLerp: 0.25,
   autoFitLerp: 0.06,
   dragThresholdPx: 5,
-  viewportPadding: 120,
+  viewportPadding: 32,
   breathe: {
     thinkingSpeed: 2, thinkingAmp: 0.03,
     idleSpeed: 0.7, idleAmp: 0.015,
@@ -261,15 +272,6 @@ export const BEAM = {
   idleAlpha: 0.08,
   activeAlpha: 0.3,
   wobble: { amp: 3, freq: 10, timeFreq: 3, trailOffset: 0.15 },
-} as const
-
-export const TETHER = {
-  alpha: 0.7,
-  strokeAlpha: '80',
-  lineWidth: 1,
-  dash: [6, 4] as number[],
-  dotRadius: 3,
-  curveOffset: 20,
 } as const
 
 // ─── Popup Dimensions ───────────────────────────────────────────────────────

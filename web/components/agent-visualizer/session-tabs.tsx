@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useCallback } from 'react'
+import { useEffect, useRef, useCallback, useState } from 'react'
+import { TitleInput } from './title-input'
 import { COLORS } from '@/lib/colors'
 import { ALL_SESSIONS } from '@/lib/all-sessions'
 import type { SessionInfo } from '@/lib/vscode-bridge'
@@ -11,6 +12,9 @@ interface SessionTabsProps {
   sessionsWithActivity: Set<string>
   onSelectSession: (id: string) => void
   onCloseSession: (id: string) => void
+  onRenameSession: (id: string, name: string) => void
+  /** One under the other, inside a menu */
+  vertical?: boolean
 }
 
 export function SessionTabs({
@@ -19,7 +23,10 @@ export function SessionTabs({
   sessionsWithActivity,
   onSelectSession,
   onCloseSession,
+  onRenameSession,
+  vertical = false,
 }: SessionTabsProps) {
+  const [editing, setEditing] = useState<string | null>(null)
   const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
 
   const setButtonRef = useCallback((id: string, el: HTMLButtonElement | null) => {
@@ -35,19 +42,12 @@ export function SessionTabs({
   }, [selectedSessionId])
 
   return (
-    <div className="flex gap-1">
+    <div className={vertical ? 'flex flex-col gap-1' : 'flex gap-1'}>
       <button
         ref={(el) => setButtonRef(ALL_SESSIONS, el)}
         onClick={() => onSelectSession(ALL_SESSIONS)}
         aria-pressed={selectedSessionId === ALL_SESSIONS}
-        className="px-1.5 py-0.5 rounded transition-all"
-        style={{
-          flexShrink: 0,
-          whiteSpace: 'nowrap',
-          background: selectedSessionId === ALL_SESSIONS ? COLORS.tabSelectedBg : COLORS.tabInactiveBg,
-          border: `1px solid ${selectedSessionId === ALL_SESSIONS ? COLORS.tabSelectedBorder : COLORS.tabInactiveBorder}`,
-          color: selectedSessionId === ALL_SESSIONS ? COLORS.holoBright : COLORS.textMuted,
-        }}
+        className="bar-button"
       >
         Hepsi ({sessions.length})
       </button>
@@ -57,19 +57,28 @@ export function SessionTabs({
         const hasActivity = sessionsWithActivity.has(session.id)
         // Green dot: session is active, OR has unseen background activity
         const showGreen = isActive || hasActivity
+        if (editing === session.id) {
+          return (
+            <TitleInput
+              key={session.id}
+              initial={session.label}
+              onSave={name => { onRenameSession(session.id, name); setEditing(null) }}
+              onCancel={() => setEditing(null)}
+            />
+          )
+        }
         return (
           <button
             key={session.id}
             ref={(el) => setButtonRef(session.id, el)}
             onClick={() => onSelectSession(session.id)}
-            className="group px-1.5 py-0.5 rounded transition-all flex items-center gap-1"
-            style={{
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
-              background: isSelected ? COLORS.tabSelectedBg : COLORS.tabInactiveBg,
-              border: `1px solid ${isSelected ? COLORS.tabSelectedBorder : COLORS.tabInactiveBorder}`,
-              color: isSelected ? COLORS.holoBright : COLORS.textMuted,
-            }}
+            onDoubleClick={() => setEditing(session.id)}
+            onContextMenu={e => { e.preventDefault(); setEditing(session.id) }}
+            onKeyDown={e => { if (e.key === 'F2') setEditing(session.id) }}
+            title={session.label}
+            aria-label={`${session.label} (yeniden adlandırmak için F2)`}
+            className="group bar-button"
+            aria-pressed={isSelected}
           >
             <span
               className="inline-block w-1.5 h-1.5 rounded-full flex-shrink-0"
@@ -79,10 +88,10 @@ export function SessionTabs({
                 animation: hasActivity && !isSelected ? 'pulse 1.5s infinite' : 'none',
               }}
             />
-            {session.label}
+            <span className="truncate" style={{ maxWidth: vertical ? '28ch' : '18ch', flex: vertical ? 1 : undefined, textAlign: 'left' }}>{session.label}</span>
             <span
-              className="ml-0.5 opacity-0 group-hover:opacity-60 transition-opacity cursor-pointer"
-              style={{ color: COLORS.tabClose, fontSize: 8, lineHeight: '10px' }}
+              className="px-1 opacity-0 group-hover:opacity-80 transition-opacity cursor-pointer"
+              style={{ color: COLORS.tabClose, fontSize: 10, lineHeight: '12px' }}
               onClick={(e) => {
                 e.stopPropagation()
                 onCloseSession(session.id)

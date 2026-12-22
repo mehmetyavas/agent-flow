@@ -79,9 +79,9 @@ export function DetailPopup({ position, width, estimatedHeight, onClose, childre
     <div
       ref={ref}
       {...stopPropagationHandlers}
-      style={{ position: 'absolute', left, top, width, zIndex: Z.detailCard }}
+      style={{ position: 'absolute', left, top, width, maxWidth: 'calc(100vw - 24px)', zIndex: Z.detailCard }}
     >
-      <GlassCard visible={true}>
+      <GlassCard visible={true} style={{ background: '#0b1020', overflowWrap: 'anywhere' }}>
         {children}
       </GlassCard>
     </div>

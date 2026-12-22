@@ -1,17 +1,20 @@
 'use client'
 
 import { useRef, useEffect, useState, useCallback } from 'react'
-import { Agent, Particle, Edge, Discovery, DepthParticle } from '@/lib/agent-types'
+import { Agent, Particle, Edge, Discovery, DepthParticle, Z } from '@/lib/agent-types'
 import type { SimulationState } from '@/hooks/simulation/types'
 import { groupTeams } from '@/lib/teams'
+import { focusScene, FOCUS_FADE_SECONDS } from '@/lib/focus-view'
+import { titleAgents, type TitleOf } from '@/lib/session-titles'
 import { ghostIds } from '@/lib/finished-agents'
 import { getStateColor } from '@/lib/colors'
-import { ANIM_SPEED, PERF_OVERLAY, PERF_OVERLAY_ENABLED } from '@/lib/canvas-constants'
+import { CAMERA, ANIM_SPEED, PERF_OVERLAY, PERF_OVERLAY_ENABLED } from '@/lib/canvas-constants'
+import { COLORS } from '@/lib/colors'
+import { freeArea, type Cover } from '@/lib/framing'
 import { BloomRenderer } from './bloom-renderer'
 import { createDepthParticles, updateDepthParticles, drawBackground } from './background-layer'
 import {
   type VisualEffect,
-  drawTetherLine,
   drawEffects,
   drawNotices,
   drawAgents,
@@ -32,25 +35,37 @@ interface CanvasProps {
   simulationRef: React.RefObject<SimulationState>
   selectedAgentId: string | null
   hoveredAgentId: string | null
+  /** The one session to show, if any */
+  focusSessionId?: string | null
+  titleOf: TitleOf
   showStats: boolean
   showHexGrid: boolean
   zoomToFitTrigger?: number
   pauseAutoFit?: boolean
+  /** What bars and panels cover on each side */
+  cover: Cover
+  /** Only the agents are shown, every panel is out of the way */
+  alone: boolean
+  onToggleAlone: () => void
   onAgentClick: (agentId: string | null) => void
   onAgentHover: (agentId: string | null) => void
   onAgentDrag: (agentId: string, x: number, y: number) => void
-  onContextMenu: (e: React.MouseEvent, type: 'agent' | 'edge' | 'canvas', id?: string) => void
-  onToolCallClick?: (toolCallId: string | null) => void
+  onContextMenu: (e: React.MouseEvent, type: 'agent' | 'team' | 'edge' | 'canvas', id?: string) => void
+  onToolCallClick?: (toolCallId: string | null, at?: { x: number; y: number }) => void
   selectedToolCallId?: string | null
-  onDiscoveryClick?: (discoveryId: string | null) => void
+  onDiscoveryClick?: (discoveryId: string | null, at?: { x: number; y: number }) => void
   selectedDiscoveryId?: string | null
   showCostOverlay?: boolean
+  /** Set to a lookup of the agent under a point of the window */
+  agentAtRef?: React.RefObject<((x: number, y: number) => string | null) | null>
+  /** Set to a function that brings an agent up close */
+  focusOnRef?: React.RefObject<((agentId: string) => void) | null>
 }
 
 export function AgentCanvas({
   simulationRef,
-  selectedAgentId, hoveredAgentId, showStats, showHexGrid, zoomToFitTrigger, pauseAutoFit,
-  onAgentClick, onAgentHover, onAgentDrag, onContextMenu, onToolCallClick, selectedToolCallId, onDiscoveryClick, selectedDiscoveryId, showCostOverlay,
+  selectedAgentId, hoveredAgentId, showStats, showHexGrid, zoomToFitTrigger, pauseAutoFit, cover, alone, onToggleAlone,
+  onAgentClick, onAgentHover, onAgentDrag, onContextMenu, onToolCallClick, selectedToolCallId, onDiscoveryClick, selectedDiscoveryId, showCostOverlay, focusSessionId, titleOf, agentAtRef, focusOnRef,
 }: CanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mainCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -93,6 +108,10 @@ export function AgentCanvas({
   // Simulation data (agents, particles, etc.) is synced from simulationRef
   // at the top of each draw frame, so it's always fresh even without re-renders.
   const sim = simulationRef.current
+  const viewRef = useRef({ focusSessionId, titleOf, cover })
+  viewRef.current = { focusSessionId, titleOf, cover }
+  /** How visible the sessions outside the focus are, and which session it was */
+  const fadeRef = useRef<{ others: number; session: string | null }>({ others: 1, session: null })
   const makeDrawProps = (prev?: { isDragging: boolean }) => ({
     agents: sim.agents, toolCalls: sim.toolCalls,
     particles: sim.particles, edges: sim.edges, discoveries: sim.discoveries,
@@ -109,19 +128,34 @@ export function AgentCanvas({
   // ─── Camera ─────────────────────────────────────────────────────────────
   const {
     transformRef, userHasNavigatedRef, panVelocityRef,
-    screenToCanvas, doZoomToFit, updateCamera,
+    screenToCanvas, doZoomToFit, zoomBy, focusOn, updateCamera,
   } = useCanvasCamera({
     mainCanvasRef, drawPropsRef, simTimeRef, dimensions,
-    agentCount: sim.agents.size, zoomToFitTrigger, selectedAgentId,
+    agentCount: sim.agents.size, zoomToFitTrigger, selectedAgentId, cover,
   })
 
   // ─── Interaction ────────────────────────────────────────────────────────
   const {
-    isDragging, handlers, updateDragLerp,
+    isDragging, handlers, updateDragLerp, findAgentAt,
   } = useCanvasInteraction({
     drawPropsRef, transformRef, userHasNavigatedRef, panVelocityRef,
-    simTimeRef, screenToCanvas, doZoomToFit, mainCanvasRef,
+    simTimeRef, screenToCanvas, doZoomToFit, zoomBy, focusOn, mainCanvasRef,
   })
+
+  useEffect(() => {
+    if (!agentAtRef) return
+    agentAtRef.current = (x, y) => {
+      const at = screenToCanvas(x, y)
+      return findAgentAt(at.x, at.y)
+    }
+    return () => { agentAtRef.current = null }
+  }, [agentAtRef, screenToCanvas, findAgentAt])
+
+  useEffect(() => {
+    if (!focusOnRef) return
+    focusOnRef.current = focusOn
+    return () => { focusOnRef.current = null }
+  }, [focusOnRef, focusOn])
 
   // Keep drawPropsRef in sync with interaction state
   drawPropsRef.current.isDragging = isDragging
@@ -152,6 +186,8 @@ export function AgentCanvas({
     return () => observer.disconnect()
   }, [])
 
+  const lastViewRef = useRef<string | null>(null)
+
   // ─── Detect state changes → spawn effects ──────────────────────────────
 
   const detectStateChanges = useCallback(() => {
@@ -160,7 +196,10 @@ export function AgentCanvas({
       agents, toolCalls,
       prevAgentStatesRef.current, prevToolStatesRef.current,
     )
-    effectsRef.current.push(...effects)
+    // Agents coming back into view are not new: no effects on the frame the focus changes
+    const view = viewRef.current.focusSessionId ?? null
+    if (view === lastViewRef.current) effectsRef.current.push(...effects)
+    lastViewRef.current = view
     prevAgentStatesRef.current = newAgentStates
     prevToolStatesRef.current = newToolStates
   }, [])
@@ -184,16 +223,19 @@ export function AgentCanvas({
       {
         const s = simulationRef.current
         const p = drawPropsRef.current
-        p.agents = s.agents
-        p.toolCalls = s.toolCalls
-        p.particles = s.particles
-        p.edges = s.edges
-        p.discoveries = s.discoveries
+        const { focusSessionId: focus, titleOf } = viewRef.current
+        const named = { agents: titleAgents(s.agents, titleOf), toolCalls: s.toolCalls, particles: s.particles, edges: s.edges, discoveries: s.discoveries }
+        // Hits and the camera see only the focused session, at once
+        const shown = focus ? focusScene(named, focus, 0) : named
+        p.agents = shown.agents
+        p.toolCalls = shown.toolCalls
+        p.particles = shown.particles
+        p.edges = shown.edges
+        p.discoveries = shown.discoveries
         p.simTime = s.currentTime
       }
 
       const {
-        agents, toolCalls, particles, edges, discoveries,
         selectedAgentId, hoveredAgentId, showStats, showHexGrid,
         showCostOverlay, selectedToolCallId, selectedDiscoveryId,
         simTime, pauseAutoFit, dimensions, onAgentDrag,
@@ -205,6 +247,19 @@ export function AgentCanvas({
       lastFrameTimeRef.current = timestamp
       timeRef.current += deltaTime
       if (simTime != null) simTimeRef.current = simTime
+
+      // Drawing alone fades the other sessions out and back in
+      const fade = fadeRef.current
+      const { focusSessionId: focus, titleOf } = viewRef.current
+      if (focus) fade.session = focus
+      const step = Math.min(deltaTime, 0.05) / FOCUS_FADE_SECONDS
+      fade.others = focus ? Math.max(0, fade.others - step) : Math.min(1, fade.others + step)
+      let scene: Parameters<typeof focusScene>[0] = drawPropsRef.current
+      if (fade.session && fade.others > 0 && fade.others < 1) {
+        const s = simulationRef.current
+        scene = focusScene({ ...s, agents: titleAgents(s.agents, titleOf) }, fade.session, fade.others)
+      }
+      const { agents, toolCalls, particles, edges, discoveries } = scene
 
       const dpr = dprRef.current
       const w = dimensions.width
@@ -220,7 +275,7 @@ export function AgentCanvas({
       updateCamera(isDragging, pauseAutoFit)
 
       // Floaty agent drag
-      updateDragLerp(agents, onAgentDrag)
+      updateDragLerp(drawPropsRef.current.agents, onAgentDrag)
 
       // Detect state changes → visual effects
       detectStateChanges()
@@ -285,12 +340,10 @@ export function AgentCanvas({
       if (showCostOverlay) drawCostLabels(ctx, agents, toolCalls)
       drawParticles(ctx, particles, edgeMap, agents, toolCalls, timeRef.current)
       drawEffects(ctx, effectsRef.current)
-      drawNotices(ctx, effectsRef.current, agents)
-
-      if (selectedAgentId) {
-        const agent = agents.get(selectedAgentId)
-        if (agent) drawTetherLine(ctx, agent, transform, h)
-      }
+      const free = freeArea(drawPropsRef.current.dimensions, viewRef.current.cover)
+      drawNotices(ctx, effectsRef.current, agents, {
+        left: (free.x - transform.x) / transform.scale, right: (free.x + free.width - transform.x) / transform.scale,
+      })
 
       ctx.restore()
 
@@ -359,6 +412,24 @@ export function AgentCanvas({
         {...handlers}
         className="w-full h-full"
       />
+      <div className="canvas-tools" style={{ left: 12 + cover.left, bottom: cover.bottom, zIndex: Z.info }}>
+        {([
+          ['+', 'Yakınlaştır', () => zoomBy(CAMERA.buttonZoom)],
+          ['−', 'Uzaklaştır', () => zoomBy(1 / CAMERA.buttonZoom)],
+          ['◎', 'Hepsini sığdır', doZoomToFit],
+          [alone ? '⤡' : '⤢', alone ? 'Pencereleri geri getir (Esc)' : 'Ajan ekranını büyüt (Z)', onToggleAlone],
+        ] as const).map(([sign, label, action]) => (
+          <button
+            key={label}
+            type="button"
+            onClick={action}
+            aria-label={label}
+            title={label}
+          >
+            {sign}
+          </button>
+        ))}
+      </div>
     </div>
   )
 }

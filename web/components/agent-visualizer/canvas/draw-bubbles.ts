@@ -74,6 +74,9 @@ export function drawMessageBubblesWorld(
 
       ctx.beginPath()
       ctx.roundRect(anchorX, cursorY, bubbleW, bubbleH, BUBBLE_DRAW.borderRadius)
+      // Solid underneath, or a neighbour's name shows through the text
+      ctx.fillStyle = COLORS.bubbleBack
+      ctx.fill()
       ctx.fillStyle = withAlpha(bgColor, isThinking ? 0.08 : 0.12)
       ctx.fill()
       ctx.strokeStyle = withAlpha(bgColor, isThinking ? 0.15 : 0.25)

@@ -23,6 +23,8 @@ export interface ContextMenuState {
   x: number
   y: number
   agentId?: string
+  /** The agent's team bubble was hit, not the agent */
+  bubble?: boolean
 }
 
 export interface ScreenPos {
@@ -89,14 +91,14 @@ export function useSelectionState(deps: {
     }
   }, [agents, clearOtherSelections])
 
-  const handleToolCallClick = useCallback((toolCallId: string | null) => {
+  const handleToolCallClick = useCallback((toolCallId: string | null, at?: ScreenPos) => {
     setSelectedToolCallId(toolCallId)
     if (toolCallId) {
       // Only cross-clear when making a positive selection
       clearOtherSelections('tool')
       const tool = toolCalls.get(toolCallId)
       if (tool) {
-        setSelectedToolScreenPos({ x: tool.x, y: tool.y })
+        setSelectedToolScreenPos(at ?? { x: 0, y: 0 })
         // Snapshot data so popup persists after tool card fades
         setSelectedToolData({
           id: tool.id, toolName: tool.toolName, state: tool.state, args: tool.args,
@@ -109,14 +111,14 @@ export function useSelectionState(deps: {
     }
   }, [toolCalls, clearOtherSelections])
 
-  const handleDiscoveryClick = useCallback((discoveryId: string | null) => {
+  const handleDiscoveryClick = useCallback((discoveryId: string | null, at?: ScreenPos) => {
     setSelectedDiscoveryId(discoveryId)
     if (discoveryId) {
       // Only cross-clear when making a positive selection
       clearOtherSelections('discovery')
       const disc = discoveries.find(d => d.id === discoveryId)
       if (disc) {
-        setSelectedDiscoveryScreenPos({ x: disc.x, y: disc.y })
+        setSelectedDiscoveryScreenPos(at ?? { x: 0, y: 0 })
         // Snapshot data so popup persists after discovery card fades
         setSelectedDiscoveryData({
           id: disc.id, type: disc.type, label: disc.label, content: disc.content, agentId: disc.agentId,
@@ -128,9 +130,9 @@ export function useSelectionState(deps: {
     }
   }, [discoveries, clearOtherSelections])
 
-  const handleContextMenu = useCallback((e: React.MouseEvent, type: 'agent' | 'edge' | 'canvas', id?: string) => {
-    if (type === 'agent' && id) {
-      setContextMenu({ x: e.clientX, y: e.clientY, agentId: id })
+  const handleContextMenu = useCallback((e: React.MouseEvent, type: 'agent' | 'team' | 'edge' | 'canvas', id?: string) => {
+    if ((type === 'agent' || type === 'team') && id) {
+      setContextMenu({ x: e.clientX, y: e.clientY, agentId: id, bubble: type === 'team' })
     } else if (type === 'canvas') {
       setContextMenu({ x: e.clientX, y: e.clientY })
     } else {

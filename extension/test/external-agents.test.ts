@@ -5,6 +5,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import {
   AgySource, ExternalAgentsWatcher, launchPattern, opencodeStep, parseAgy, type ExternalRun, type ExternalSource,
+  runRequests,
 } from '../src/external-agents'
 import type { AgentEvent } from '../src/protocol'
 
@@ -326,4 +327,15 @@ test('agy: a voice turn is named after what the user said', () => {
   const run = parseAgy('id', JSON.stringify({ type: 'USER_INPUT', content }), 5)!
   assert.equal(run.title, 'Selam kanka.')
   assert.equal(run.steps[0].text, 'Selam kanka.')
+})
+
+test('a run tells what it was asked and the last answer to each', () => {
+  const step = (key: string, role: 'user' | 'assistant', text: string, at: number) => ({ key, kind: 'message' as const, role, text, at })
+  const run = {
+    id: 'r', parentId: null, title: 't', model: null, createdAt: 1, updatedAt: 90, finished: false, tokens: 0,
+    steps: [step('1', 'user', 'bir', 10), step('2', 'assistant', 'ara', 20), step('3', 'assistant', 'son', 30), step('4', 'user', 'iki', 40)],
+  }
+  const rows = (finished: boolean) => runRequests({ ...run, finished }).map(j => [j.task, j.status, j.start, j.end, j.summary])
+  assert.deepEqual(rows(false), [['bir', 'done', 10, 30, 'son'], ['iki', 'running', 40, undefined, undefined]])
+  assert.deepEqual(rows(true)[1], ['iki', 'done', 40, 90, undefined])
 })

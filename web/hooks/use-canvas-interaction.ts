@@ -15,9 +15,9 @@ interface InteractionCallbacks {
   onAgentClick: (agentId: string | null) => void
   onAgentHover: (agentId: string | null) => void
   onAgentDrag: (agentId: string, x: number, y: number) => void
-  onContextMenu: (e: React.MouseEvent, type: 'agent' | 'edge' | 'canvas', id?: string) => void
-  onToolCallClick?: (toolCallId: string | null) => void
-  onDiscoveryClick?: (discoveryId: string | null) => void
+  onContextMenu: (e: React.MouseEvent, type: 'agent' | 'team' | 'edge' | 'canvas', id?: string) => void
+  onToolCallClick?: (toolCallId: string | null, at?: { x: number; y: number }) => void
+  onDiscoveryClick?: (discoveryId: string | null, at?: { x: number; y: number }) => void
 }
 
 interface TeamDrag {
@@ -40,6 +40,9 @@ interface InteractionOptions {
   } & InteractionCallbacks>
   transformRef: MutableRefObject<Transform>
   userHasNavigatedRef: MutableRefObject<boolean>
+  /** Zoom around a point of the canvas */
+  zoomBy: (factor: number, x: number, y: number) => void
+  focusOn: (agentId: string) => void
   panVelocityRef: MutableRefObject<{ vx: number; vy: number; active: boolean }>
   simTimeRef: MutableRefObject<number>
   screenToCanvas: (screenX: number, screenY: number) => { x: number; y: number }
@@ -47,12 +50,18 @@ interface InteractionOptions {
   mainCanvasRef: MutableRefObject<HTMLCanvasElement | null>
 }
 
+/** Pan speed (px/s) as pixels per frame, capped so a flick cannot throw the agents off the screen */
+const glide = (speed: number) =>
+  Math.max(-CAMERA.maxGlide, Math.min(CAMERA.maxGlide, speed * CAMERA.velocityScale))
+
 export function useCanvasInteraction({
   drawPropsRef,
   transformRef,
   userHasNavigatedRef,
   panVelocityRef,
   simTimeRef,
+  zoomBy,
+  focusOn,
   screenToCanvas,
   doZoomToFit,
   mainCanvasRef,
@@ -61,6 +70,10 @@ export function useCanvasInteraction({
   const isDraggingRef = useRef(false)
   const dragTargetRef = useRef<{ type: 'canvas' | 'agent' | 'team'; id?: string; drag?: TeamDrag; startX: number; startY: number } | null>(null)
   isDraggingRef.current = isDragging
+  /** Where the button went down; a pan keeps moving its own start point */
+  const downRef = useRef({ x: 0, y: 0 })
+  /** Agent of the last click: opening its panel can move it from under a double click */
+  const clickedRef = useRef<string | null>(null)
 
   // Floaty agent drag
   const dragLerpRef = useRef<{ targetX: number; targetY: number; agentId: string } | null>(null)
@@ -133,6 +146,7 @@ export function useCanvasInteraction({
     const pos = screenToCanvas(e.clientX, e.clientY)
     const agentId = findAgentAt(pos.x, pos.y)
     if (e.button === 0) {
+      downRef.current = { x: e.clientX, y: e.clientY }
       panVelocityRef.current = { vx: 0, vy: 0, active: false }
       setIsDragging(true)
       if (agentId) {
@@ -169,8 +183,8 @@ export function useCanvasInteraction({
         const now = performance.now()
         const elapsed = Math.max(now - lastPanPosRef.current.time, 1) / 1000
         panVelocityRef.current = {
-          vx: (e.clientX - lastPanPosRef.current.x) / elapsed * CAMERA.velocityScale,
-          vy: (e.clientY - lastPanPosRef.current.y) / elapsed * CAMERA.velocityScale,
+          vx: glide((e.clientX - lastPanPosRef.current.x) / elapsed),
+          vy: glide((e.clientY - lastPanPosRef.current.y) / elapsed),
           active: false,
         }
         lastPanPosRef.current = { x: e.clientX, y: e.clientY, time: now }
@@ -200,17 +214,20 @@ export function useCanvasInteraction({
     const dt_ = dragTargetRef.current
     if (dt_?.type === 'canvas') {
       const v = panVelocityRef.current
-      if (Math.abs(v.vx) > ANIM.inertiaThreshold || Math.abs(v.vy) > ANIM.inertiaThreshold) {
+      const stillMoving = performance.now() - lastPanPosRef.current.time < 80
+      if (stillMoving && (Math.abs(v.vx) > ANIM.inertiaThreshold || Math.abs(v.vy) > ANIM.inertiaThreshold)) {
         panVelocityRef.current.active = true
       }
     }
     const screenDist = dt_
-      ? Math.abs(e.clientX - dt_.startX) + Math.abs(e.clientY - dt_.startY)
+      ? Math.abs(e.clientX - downRef.current.x) + Math.abs(e.clientY - downRef.current.y)
       : 0
     // A bubble dragged back to where it started is still a drag, not a click
     if (screenDist < ANIM.dragThresholdPx && !dt_?.drag?.origins) {
       const pos = screenToCanvas(e.clientX, e.clientY)
-      const agentId = findAgentAt(pos.x, pos.y)
+      const second = e.detail === 2 ? clickedRef.current : null
+      const agentId = second ?? findAgentAt(pos.x, pos.y)
+      if (!second) clickedRef.current = agentId
       const p = drawPropsRef.current
       if (agentId) {
         p.onAgentClick(agentId)
@@ -221,13 +238,13 @@ export function useCanvasInteraction({
         } else {
           const toolId = findToolCallAt(pos.x, pos.y)
           if (toolId) {
-            p.onToolCallClick?.(toolId)
+            p.onToolCallClick?.(toolId, { x: e.clientX, y: e.clientY })
           } else {
             const discId = findDiscoveryAt(pos.x, pos.y)
             const team = discId ? null : findTeamAt(pos.x, pos.y, p.agents)
             const ghosts = team && ghostIds(p.agents)
             if (discId) {
-              p.onDiscoveryClick?.(discId)
+              p.onDiscoveryClick?.(discId, { x: e.clientX, y: e.clientY })
             } else if (team && team.members.every(m => ghosts!.has(m.id))) {
               // A dead bubble opens its first member's card, which can clear the team
               p.onAgentClick(team.members[0].id)
@@ -252,20 +269,19 @@ export function useCanvasInteraction({
   const handleWheelRef = useRef<(e: WheelEvent) => void>(() => {})
   handleWheelRef.current = (e: WheelEvent) => {
     e.preventDefault()
-    userHasNavigatedRef.current = true
-    if (e.ctrlKey || e.metaKey) {
-      const delta = e.deltaY > 0 ? CAMERA.zoomStepDown : CAMERA.zoomStepUp
-      const rect = mainCanvasRef.current?.getBoundingClientRect()
-      if (!rect) return
-      const mouseX = e.clientX - rect.left
-      const mouseY = e.clientY - rect.top
+    const pinch = e.ctrlKey || e.metaKey
+    // Sideways or with Shift moves the view; dragging empty space moves it freely
+    if (!pinch && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+      userHasNavigatedRef.current = true
       const prev = transformRef.current
-      const newScale = Math.max(CAMERA.minZoom, Math.min(CAMERA.maxZoom, prev.scale * delta))
-      transformRef.current = { scale: newScale, x: mouseX - (mouseX - prev.x) * (newScale / prev.scale), y: mouseY - (mouseY - prev.y) * (newScale / prev.scale) }
-    } else {
-      const prev = transformRef.current
-      transformRef.current = { ...prev, x: prev.x - e.deltaX, y: prev.y - e.deltaY }
+      transformRef.current = { ...prev, x: prev.x - (e.deltaX || e.deltaY) }
+      return
     }
+    const rect = mainCanvasRef.current?.getBoundingClientRect()
+    if (!rect) return
+    // A mouse may count in lines instead of pixels
+    const pixels = Math.max(-200, Math.min(200, e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY))
+    zoomBy(Math.exp(-pixels * (pinch ? CAMERA.pinchZoom : CAMERA.wheelZoom)), e.clientX - rect.left, e.clientY - rect.top)
   }
   useEffect(() => {
     const canvas = mainCanvasRef.current
@@ -275,16 +291,20 @@ export function useCanvasInteraction({
     return () => canvas.removeEventListener('wheel', handler)
   }, [mainCanvasRef])
 
+  /** On an agent: up close. On empty space: everything back in view */
   const handleDoubleClick = useCallback(() => {
-    doZoomToFit()
-  }, [doZoomToFit])
+    if (clickedRef.current) focusOn(clickedRef.current)
+    else doZoomToFit()
+  }, [doZoomToFit, focusOn])
 
   const handleContextMenuEvent = useCallback((e: React.MouseEvent) => {
     e.preventDefault()
     const pos = screenToCanvas(e.clientX, e.clientY)
     const agentId = findAgentAt(pos.x, pos.y)
-    drawPropsRef.current.onContextMenu(e, agentId ? 'agent' : 'canvas', agentId ?? undefined)
-  }, [screenToCanvas, findAgentAt, drawPropsRef])
+    const bubble = agentId ? null : findDraggableTeam(pos.x, pos.y)
+    const id = agentId ?? bubble?.members[0].id
+    drawPropsRef.current.onContextMenu(e, agentId ? 'agent' : bubble ? 'team' : 'canvas', id)
+  }, [screenToCanvas, findAgentAt, findDraggableTeam, drawPropsRef])
 
   const handleMouseLeave = useCallback(() => {
     setIsDragging(false)
@@ -322,5 +342,6 @@ export function useCanvasInteraction({
       onMouseLeave: handleMouseLeave,
     },
     updateDragLerp,
+    findAgentAt,
   }
 }

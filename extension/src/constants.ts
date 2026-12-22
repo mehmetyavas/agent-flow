@@ -96,12 +96,14 @@ export const ARGS_MAX = 80
 
 /** Tool result summaries */
 export const RESULT_MAX = 200
+/** What a finished sub-agent reports to its parent, shown on the canvas */
+export const REPORT_MAX = 400
 
 /** Message content sent to the webview */
 export const MESSAGE_MAX = 2000
 
 /** Session tab label */
-export const SESSION_LABEL_MAX = 14
+export const SESSION_LABEL_MAX = 60
 
 /** Truncated label text (label - ellipsis) */
 export const SESSION_LABEL_TRUNCATED = SESSION_LABEL_MAX - 2

@@ -50,6 +50,8 @@ export class BloomRenderer {
 
     // Composite bloom over the target with additive blending
     targetCtx.save()
+    // The source is in device pixels, the context may still carry the screen scale
+    targetCtx.setTransform(1, 0, 0, 1, 0, 0)
     targetCtx.globalCompositeOperation = 'lighter'
     targetCtx.globalAlpha = this.intensity
     targetCtx.drawImage(this.bloomCanvas, 0, 0, sourceCanvas.width, sourceCanvas.height)

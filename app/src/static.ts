@@ -8,12 +8,13 @@ import * as path from 'path'
 
 const WEBVIEW_DIR = path.join(__dirname, 'webview')
 
-const HTML_SHELL = `<!DOCTYPE html>
+const htmlShell = (key: string) => `<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Agent Flow</title>
+  <meta name="agent-flow-key" content="${key}">
   <link rel="stylesheet" href="/index.css">
   <style>html, body { height: 100%; margin: 0; padding: 0; }</style>
 </head>
@@ -29,12 +30,24 @@ const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
 }
 
-export function serveStatic(req: http.IncomingMessage, res: http.ServerResponse) {
+/** The page itself, or an agent's own address on it (web/lib/agent-address.ts) */
+export function isPage(url: string): boolean {
+  const pathname = url.split('?')[0]
+  return pathname === '/index.html' || /^\/[a-z0-9-]*$/.test(pathname)
+}
+
+export function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, key: string) {
   const url = req.url || '/'
 
-  if (url === '/' || url === '/index.html') {
-    res.writeHead(200, { 'Content-Type': 'text/html' })
-    res.end(HTML_SHELL)
+  if (isPage(url)) {
+    res.writeHead(200, {
+      'Content-Type': 'text/html',
+      'Cache-Control': 'no-store',
+      // The page can start agents: no other site may put it in a frame
+      'Content-Security-Policy': "frame-ancestors 'none'",
+      'X-Frame-Options': 'DENY',
+    })
+    res.end(htmlShell(key))
     return
   }
 

@@ -1,10 +1,19 @@
 import { useRef, useEffect, useCallback, type MutableRefObject } from 'react'
+import { CAMERA } from '@/lib/canvas-constants'
+import { fitView, freeArea, heldFit, type Bounds, type Cover } from '@/lib/framing'
 import { cameraScope } from '@/lib/finished-agents'
 import { Agent, ToolCallNode, Discovery, ANIM, NODE } from '@/lib/agent-types'
 import { BUBBLE_HOLD, BUBBLE_FADE_OUT, BUBBLE_MAX_W, TOOL_CARD_W, TOOL_CARD_H, DISC_BOUNDS_HALF_W, DISC_BOUNDS_HALF_H } from '@/lib/canvas-constants'
 
 /** Extra padding added to agent node radii for auto-fit bounding box */
 const AUTOFIT_AGENT_PADDING = 22
+/** The name, context bar and folder written below a node */
+const AUTOFIT_LABEL_H = 56
+const FOCUS_SCALE = 2.6
+/** Room above a node for its model name */
+const FOCUS_TOP = 34
+/** Spare room has to last this long before the camera moves closer */
+const LOOSE_MS = 5000
 
 export interface Transform {
   x: number
@@ -28,6 +37,15 @@ interface CameraOptions {
   agentCount: number
   zoomToFitTrigger?: number
   selectedAgentId: string | null
+  /** What bars and panels cover on each side */
+  cover: Cover
+}
+
+function focusView(agent: Agent, size: { width: number; height: number }, cover: Cover): Transform {
+  const r = agent.isMain ? NODE.radiusMain : NODE.radiusSub
+  return fitView({
+    minX: agent.x - r * 2, maxX: agent.x + r * 2, minY: agent.y - r - FOCUS_TOP, maxY: agent.y + r + AUTOFIT_LABEL_H,
+  }, size, cover, 12, FOCUS_SCALE)
 }
 
 export function useCanvasCamera({
@@ -38,10 +56,17 @@ export function useCanvasCamera({
   agentCount,
   zoomToFitTrigger,
   selectedAgentId,
+  cover,
 }: CameraOptions) {
   const transformRef = useRef<Transform>({ x: 0, y: 0, scale: 1 })
   const userHasNavigatedRef = useRef(false)
   const targetTransformRef = useRef<Transform | null>(null)
+  const coverRef = useRef(cover)
+  coverRef.current = cover
+  /** Agent the camera stays on until the user moves it */
+  const followRef = useRef<string | null>(null)
+  /** The view last settled on, and for how many agents */
+  const heldRef = useRef<{ view: Transform; agents: number; looseSince: number } | null>(null)
   const panVelocityRef = useRef({ vx: 0, vy: 0, active: false })
 
   // Cache for computeFitTransform — avoids O(n) iteration every frame.
@@ -109,7 +134,7 @@ export function useCanvasCamera({
       minX = Math.min(minX, agent.x - r)
       maxX = Math.max(maxX, agent.x + r)
       minY = Math.min(minY, agent.y - r)
-      maxY = Math.max(maxY, agent.y + r)
+      maxY = Math.max(maxY, agent.y + r + AUTOFIT_LABEL_H - AUTOFIT_AGENT_PADDING)
       if (agent.messageBubbles.length > 0) {
         const visibleCount = agent.messageBubbles.filter(b => {
           const age = (simTimeRef.current ?? 0) - b.time
@@ -146,23 +171,25 @@ export function useCanvasCamera({
       fitCacheRef.current = { agents, toolCalls, discoveries, selectedAgentId, result: null }
       return null
     }
-    const padding = ANIM.viewportPadding
-    const boundsW = maxX - minX + padding * 2
-    const boundsH = maxY - minY + padding * 2
-    const centerX = (minX + maxX) / 2
-    const centerY = (minY + maxY) / 2
-    const scale = Math.min(dimensions.width / boundsW, dimensions.height / boundsH, 2)
-    const result = {
-      x: dimensions.width / 2 - centerX * scale,
-      y: dimensions.height / 2 - centerY * scale,
-      scale,
-    }
-    fitCacheRef.current = { agents, toolCalls, discoveries, selectedAgentId, result }
+    const bounds: Bounds = { minX, maxX, minY, maxY }
+    const fit = fitView(bounds, dimensions, coverRef.current, ANIM.viewportPadding)
+    const held = heldRef.current
+    const how = held && held.agents === agents.size ? heldFit(held.view, fit, bounds, dimensions, coverRef.current) : 'cut'
+    const now = performance.now()
+    const looseSince = how === 'loose' ? held!.looseSince || now : 0
+    const keep = how === 'good' || (how === 'loose' && now - looseSince < LOOSE_MS)
+    const result = keep ? held!.view : fit
+    heldRef.current = { view: result, agents: agents.size, looseSince: keep ? looseSince : 0 }
+    // While waiting, look again next frame even if nothing changed
+    fitCacheRef.current = { agents: looseSince && keep ? null : agents, toolCalls, discoveries, selectedAgentId, result }
     return result
   }, [getDescendantIds, drawPropsRef, simTimeRef])
 
   const doZoomToFit = useCallback(() => {
     userHasNavigatedRef.current = false
+    followRef.current = null
+    heldRef.current = null
+    fitCacheRef.current.agents = null
     const target = computeFitTransform()
     if (target) targetTransformRef.current = target
   }, [computeFitTransform])
@@ -175,7 +202,33 @@ export function useCanvasCamera({
   useEffect(() => {
     userHasNavigatedRef.current = false
     targetTransformRef.current = null
+    followRef.current = null
+    heldRef.current = null
   }, [selectedAgentId])
+
+  useEffect(() => {
+    fitCacheRef.current.agents = null
+    heldRef.current = null
+  }, [cover.left, cover.right, cover.top, cover.bottom, dimensions])
+
+  /** Bring one agent up close and stay on it */
+  const focusOn = useCallback((agentId: string) => {
+    userHasNavigatedRef.current = false
+    panVelocityRef.current.active = false
+    followRef.current = agentId
+  }, [])
+
+  /** Without a point, zooms around the middle of the free area */
+  const zoomBy = useCallback((factor: number, atX?: number, atY?: number) => {
+    const area = freeArea(drawPropsRef.current.dimensions, coverRef.current)
+    const x = atX ?? area.x + area.width / 2
+    const y = atY ?? area.y + area.height / 2
+    userHasNavigatedRef.current = true
+    const prev = transformRef.current
+    const scale = Math.max(Math.min(CAMERA.minZoom, prev.scale), Math.min(CAMERA.maxZoom, prev.scale * factor))
+    const ratio = scale / prev.scale
+    transformRef.current = { scale, x: x - (x - prev.x) * ratio, y: y - (y - prev.y) * ratio }
+  }, [drawPropsRef])
 
   const screenToCanvas = useCallback((screenX: number, screenY: number) => {
     const canvas = mainCanvasRef.current
@@ -205,8 +258,17 @@ export function useCanvasCamera({
 
     // Auto-fit
     if (!userHasNavigatedRef.current && !isDragging && !pauseAutoFit) {
-      const fit = computeFitTransform()
+      const { agents, dimensions } = drawPropsRef.current
+      const followed = followRef.current ? agents.get(followRef.current) : undefined
+      const fit = followed ? focusView(followed, dimensions, coverRef.current) : computeFitTransform()
       if (fit) targetTransformRef.current = fit
+    }
+
+    // The user's own view wins over an unfinished move
+    if (userHasNavigatedRef.current) {
+      targetTransformRef.current = null
+      followRef.current = null
+      heldRef.current = null
     }
 
     // Smooth lerp toward target
@@ -224,7 +286,7 @@ export function useCanvasCamera({
         transformRef.current = { x: nx, y: ny, scale: ns }
       }
     }
-  }, [computeFitTransform])
+  }, [computeFitTransform, drawPropsRef])
 
   return {
     transformRef,
@@ -232,6 +294,8 @@ export function useCanvasCamera({
     panVelocityRef,
     screenToCanvas,
     doZoomToFit,
+    zoomBy,
+    focusOn,
     updateCamera,
   }
 }
