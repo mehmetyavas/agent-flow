@@ -18,12 +18,12 @@ const args = parseArgs(process.argv.slice(2))
 console.log('Agent Flow\n')
 
 // Ensure hooks are configured
-ensureSetup()
+if (args.hooks) ensureSetup()
 
 // Start the server
 startServer({
   port: args.port,
   openBrowser: args.open,
-  workspace: process.cwd(),
+  workspace: args.workspace,
   verbose: args.verbose,
 })
