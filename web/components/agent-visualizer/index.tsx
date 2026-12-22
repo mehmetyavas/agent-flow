@@ -19,7 +19,9 @@ import { OpenFileProvider } from "./tool-content-renderer"
 import { stopPropagationHandlers } from "./shared-ui"
 import { TimelineEvent, TIMING } from "@/lib/agent-types"
 import { COLORS } from "@/lib/colors"
-import { ALL_SESSIONS } from "@/lib/all-sessions"
+import { ALL_SESSIONS, sessionOf } from "@/lib/all-sessions"
+import { deadSessions, ghostIds, sessionKey } from "@/lib/finished-agents"
+import { groupTeams } from "@/lib/teams"
 
 import { MOCK_DURATION } from "@/lib/mock-scenario"
 import { MessageFeedPanel } from "./message-feed-panel"
@@ -265,6 +267,28 @@ export function AgentVisualizer() {
     }
   }, [bridge])
 
+  // Clearing only changes the screen: it needs a live history to record itself in
+  const canClear = !bridge.useMockData && !isReviewing
+  const ghosts = useMemo(() => ghostIds(agents), [agents])
+
+  /** Clear dead agents; a dead session goes the way its tab's ✕ does */
+  const clearGhosts = useCallback((ids: string[]) => {
+    const dead = deadSessions(agents)
+    const shared = bridge.selectedSessionId === ALL_SESSIONS
+    // A single view with nowhere else to go keeps its tab and empties instead
+    const closing = new Set(ids.filter(id => agents.get(id)?.isMain && dead.has(sessionKey(id)))
+      .map(id => sessionOf(id) ?? bridge.selectedSessionId ?? '')
+      .filter(s => bridge.sessions.some(x => x.id === s) && (shared || bridge.sessions.length > 1)))
+    for (const id of closing) handleCloseSession(id)
+    bridge.dismissAgents(ids.filter(id => !closing.has(sessionOf(id) ?? bridge.selectedSessionId ?? '')))
+    selection.clearAgent()
+  }, [agents, bridge, handleCloseSession, selection.clearAgent])
+
+  const selectedGhost = canClear && selectedAgent && ghosts.has(selectedAgent.id) ? selectedAgent : null
+  const ghostTeam = selectedGhost
+    ? groupTeams(agents).find(t => t.members.some(m => m.id === selectedGhost.id) && t.members.every(m => ghosts.has(m.id)))
+    : undefined
+
   const openFile = useCallback((filePath: string, line?: number) => {
     bridge.bridgeOpenFile(filePath, line)
   }, [bridge])
@@ -318,6 +342,8 @@ export function AgentVisualizer() {
           <AgentDetailCard
             agent={selectedAgent}
             onClose={selection.clearAgent}
+            onRemove={selectedGhost ? () => clearGhosts([selectedGhost.id]) : undefined}
+            onRemoveTeam={ghostTeam ? () => clearGhosts(ghostTeam.members.map(m => m.id)) : undefined}
           />
         </div>
       )}
@@ -433,6 +459,8 @@ export function AgentVisualizer() {
         onTogglePanel={toggleExclusivePanel}
         onToggleTimeline={() => setShowTimeline(prev => !prev)}
         onToggleMute={handleToggleMute}
+        ghostCount={canClear ? ghosts.size : 0}
+        onClearGhosts={() => clearGhosts([...ghosts])}
       />
     </div>
     </OpenFileProvider>

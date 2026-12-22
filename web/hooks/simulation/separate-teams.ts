@@ -1,6 +1,7 @@
 import { NODE } from '@/lib/agent-types'
-import { TEAM } from '@/lib/canvas-constants'
-import { sessionGroups, sessionOf } from '@/lib/all-sessions'
+import { LAYOUT, TEAM } from '@/lib/canvas-constants'
+import { ghostIds, deadSessions, sessionKey } from '@/lib/finished-agents'
+import { sessionGroups } from '@/lib/all-sessions'
 import { groupTeams } from '@/lib/teams'
 import type { ForceNode, SimulationState } from './types'
 
@@ -32,14 +33,20 @@ export function separateTeams(nodes: ForceNode[], teams: Set<string>[]): void {
 
 /** Share of the remaining overlap removed per second */
 const SEPARATE_RATE = 6
+const TITLE = TEAM.titleGap + TEAM.titleHeight
+
+interface Circle { x: number; y: number; r: number }
+/** What moves as one inside a session: a team, or a lone agent */
+interface Unit extends Circle { ids: string[]; parentId: string | null; team: boolean; ghost: boolean }
 
 /**
- * Slide overlapping bubbles (and session clusters) apart. This moves the agents
- * themselves: the force simulation's manual ticks never write positions back.
- * Only like meets like: teams of one session, and whole sessions. A team pushed by
- * another session would stretch its own, which then pushes harder, without end.
- * A cluster holding a pinned
- * agent stays put, otherwise its free members would drift away from it forever.
+ * Lay the graph out by moving the agents themselves: the force simulation's manual
+ * ticks never write positions back. Three rules, none of which feeds another:
+ * overlapping teams of one session push apart; lone agents and teams are drawn
+ * toward their parent only as far as nothing is in the way; sessions travel to
+ * places that depend on their size alone, live ones packed in the middle and dead
+ * ones around them. Live and dead never take room from each other. Anything
+ * holding a pinned agent stays put.
  */
 export function separateBubbles(
   agents: SimulationState['agents'],
@@ -47,47 +54,154 @@ export function separateBubbles(
   discoveries: SimulationState['discoveries'],
   deltaTime: number,
 ): Pick<SimulationState, 'agents' | 'toolCalls' | 'discoveries'> {
-  const clusters = [
-    ...groupTeams(agents).map(t => t.members.map(m => m.id)),
-    ...sessionGroups(agents.keys()).map(g => [...g]),
-  ]
-  const teamCount = clusters.length - sessionGroups(agents.keys()).length
+  const ghosts = ghostIds(agents)
+  const teams = groupTeams(agents)
   const pos = new Map([...agents].map(([id, a]) => [id, { x: a.x, y: a.y }]))
-  const circle = (ids: string[]) => {
+  const moved = new Set<string>()
+  const isFixed = (ids: string[]) => ids.some(id => agents.get(id)!.pinned)
+  const shift = (ids: string[], x: number, y: number) => {
+    for (const id of ids) {
+      const p = pos.get(id)!
+      p.x += x; p.y += y
+      moved.add(id)
+    }
+  }
+  const circle = (ids: string[]): Circle => {
     const xs = ids.map(id => pos.get(id)!.x), ys = ids.map(id => pos.get(id)!.y)
     const x = (Math.min(...xs) + Math.max(...xs)) / 2
     const y = (Math.min(...ys) + Math.max(...ys)) / 2
     const r = Math.max(...ids.map(id => Math.hypot(pos.get(id)!.x - x, pos.get(id)!.y - y))) + NODE.radiusSub + TEAM.padding
     return { x, y, r }
   }
-  const fixed = clusters.map(ids => ids.some(id => agents.get(id)!.pinned))
-  const step = Math.min(1, deltaTime * SEPARATE_RATE)
-  const moved = new Set<string>()
 
-  for (let i = 0; i < clusters.length; i++) {
-    for (let j = i + 1; j < clusters.length; j++) {
-      if (fixed[i] && fixed[j]) continue
-      if (i < teamCount && (j >= teamCount || sessionOf(clusters[i][0]) !== sessionOf(clusters[j][0]))) continue
-      const a = circle(clusters[i]), b = circle(clusters[j])
+  // ─── Teams of one session push apart ─────────────────────────────────────
+  const groups = teams.map(t => {
+    const ids = t.members.map(m => m.id)
+    return { ids, parentId: t.parentId, ghost: ids.every(id => ghosts.has(id)), fixed: isFixed(ids) }
+  })
+  const step = Math.min(1, deltaTime * SEPARATE_RATE)
+  for (let i = 0; i < groups.length; i++) {
+    for (let j = i + 1; j < groups.length; j++) {
+      const g = groups[i], h = groups[j]
+      if ((g.fixed && h.fixed) || g.ghost !== h.ghost || sessionKey(g.ids[0]) !== sessionKey(h.ids[0])) continue
+      const a = circle(g.ids), b = circle(h.ids)
       const dx = b.x - a.x, dy = b.y - a.y
       const d = Math.hypot(dx, dy)
-      const overlap = a.r + b.r + TEAM.titleGap + TEAM.titleHeight - d
+      const overlap = a.r + b.r + TITLE - d
       if (overlap <= 0.5) continue
       const ux = d ? dx / d : 1, uy = d ? dy / d : 0
-      const shift = (k: number, amount: number) => {
-        if (fixed[k]) return
-        for (const id of clusters[k]) {
-          const p = pos.get(id)!
-          p.x += ux * amount; p.y += uy * amount
-          moved.add(id)
-        }
-      }
       // Overshoot by a pixel so the pair settles instead of creeping forever
-      const push = (overlap * step + 1) / (fixed[i] || fixed[j] ? 1 : 2)
-      shift(i, -push)
-      shift(j, push)
+      const push = (overlap * step + 1) / (g.fixed || h.fixed ? 1 : 2)
+      if (!g.fixed) shift(g.ids, -ux * push, -uy * push)
+      if (!h.fixed) shift(h.ids, ux * push, uy * push)
     }
   }
+
+  // ─── Gather toward the parent, as far as there is room ───────────────────
+  const share = Math.min(1, deltaTime * LAYOUT.pullRate)
+  const teamed = new Set(groups.flatMap(g => g.ids))
+  const units: Unit[] = [
+    ...groups.map(g => ({ ...circle(g.ids), ids: g.ids, parentId: g.parentId, team: true, ghost: g.ghost })),
+    ...[...agents.values()].filter(a => !teamed.has(a.id)).map(a => ({
+      ...pos.get(a.id)!, r: a.isMain ? LAYOUT.mainRadius : LAYOUT.agentRadius,
+      ids: [a.id], parentId: a.parentId, team: false, ghost: ghosts.has(a.id),
+    })),
+  ]
+  const bySession = new Map<string, Unit[]>()
+  for (const unit of units) {
+    const key = sessionKey(unit.ids[0])
+    const list = bySession.get(key)
+    if (list) list.push(unit)
+    else bySession.set(key, [unit])
+  }
+  for (const unit of units) {
+    const parent = unit.parentId ? pos.get(unit.parentId) : undefined
+    if (!parent || isFixed(unit.ids)) continue
+    const dx = parent.x - unit.x, dy = parent.y - unit.y
+    const d = Math.hypot(dx, dy)
+    const others = bySession.get(sessionKey(unit.ids[0]))!.filter(o => o !== unit && (unit.ghost || !o.ghost))
+    // Shorten the step until it fits; below a pixel the unit has arrived
+    for (let move = Math.min(d, Math.max(1, d * share)); move >= 1; move /= 2) {
+      const x = unit.x + dx / d * move, y = unit.y + dy / d * move
+      const clear = others.every(o => {
+        const next = Math.hypot(o.x - x, o.y - y)
+        return next >= unit.r + o.r + (unit.team || o.team ? TITLE : 0) || next >= Math.hypot(o.x - unit.x, o.y - unit.y)
+      })
+      if (!clear) continue
+      shift(unit.ids, x - unit.x, y - unit.y)
+      unit.x = x; unit.y = y
+      break
+    }
+  }
+
+  // ─── Sessions travel to their places ─────────────────────────────────────
+  const dead = deadSessions(agents)
+  const sessions = sessionGroups(agents.keys()).map(g => {
+    const ids = [...g]
+    const isDead = dead.has(sessionKey(ids[0]))
+    // A live session takes only the room its live agents need, but moves as a whole
+    const live = isDead ? [] : ids.filter(id => !ghosts.has(id))
+    return { ids, core: live.length ? live : ids, dead: isDead, fixed: isFixed(ids) }
+  })
+  type Session = typeof sessions[number]
+  const travel = (s: Session, to: { x: number; y: number }) => {
+    const at = circle(s.core)
+    const dx = to.x - at.x, dy = to.y - at.y
+    const left = Math.hypot(dx, dy)
+    if (left <= 0.5) return
+    const part = left < 2 ? 1 : share
+    shift(s.ids, dx * part, dy * part)
+  }
+  const anyLive = sessions.some(s => !s.dead)
+  const middle = sessions.filter(s => s.dead !== anyLive)
+  const pinned = middle.filter(s => s.fixed).map(s => circle(s.core))
+  const packed = middle.filter(s => !s.fixed)
+  if (packed.length > 0) {
+    // Rows, each centred, with as many columns as suits a wide screen
+    const columns = Math.min(packed.length, Math.max(1, Math.round(Math.sqrt(packed.length * LAYOUT.aspect))))
+    const rows: { s: Session; r: number }[][] = []
+    packed.forEach((s, i) => {
+      if (i % columns === 0) rows.push([])
+      rows[rows.length - 1].push({ s, r: circle(s.core).r + LAYOUT.sessionGap / 2 })
+    })
+    const heights = rows.map(row => 2 * Math.max(...row.map(c => c.r)))
+    let top = -heights.reduce((a, b) => a + b, 0) / 2
+    rows.forEach((row, n) => {
+      let left = -row.reduce((sum, c) => sum + 2 * c.r, 0) / 2
+      for (const { s, r } of row) {
+        const to = { x: left + r, y: top + heights[n] / 2 }
+        // Make way for what the user put there
+        for (const p of pinned) {
+          const d = Math.hypot(to.x - p.x, to.y - p.y)
+          const need = p.r + r + LAYOUT.sessionGap / 2
+          if (d >= need) continue
+          to.x = p.x + (d ? (to.x - p.x) / d : 1) * need
+          to.y = p.y + (d ? (to.y - p.y) / d : 0) * need
+        }
+        travel(s, to)
+        left += 2 * r
+      }
+      top += heights[n]
+    })
+  }
+
+  // Dead sessions gather at the edge of the live group, partly behind it,
+  // in rings flattened to the shape of the screen, so they stay in view
+  const parked = anyLive ? sessions.filter(s => s.dead && !s.fixed) : []
+  if (parked.length > 0) {
+    const live = circle([...agents.keys()].filter(id => !ghosts.has(id)))
+    const size = Math.max(...parked.map(s => circle(s.core).r))
+    const cell = 2 * size + LAYOUT.sessionGap
+    let ring = Math.max(live.r, size + LAYOUT.mainRadius)
+    for (let i = 0; i < parked.length; ring += cell * LAYOUT.aspect) {
+      const count = Math.min(parked.length - i, Math.max(1, Math.floor(Math.PI / Math.asin(Math.min(1, cell * LAYOUT.aspect / (2 * ring))))))
+      for (let n = 0; n < count; n++, i++) {
+        const angle = n * 2 * Math.PI / count
+        travel(parked[i], { x: live.x + Math.cos(angle) * ring, y: live.y + Math.sin(angle) * ring / LAYOUT.aspect })
+      }
+    }
+  }
+
   if (moved.size === 0) return { agents, toolCalls, discoveries }
 
   const newAgents = new Map(agents)

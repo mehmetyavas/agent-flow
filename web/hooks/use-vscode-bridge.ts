@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { vscodeBridge, type ConnectionStatus, type AgentEvent, type SessionInfo } from '@/lib/vscode-bridge'
 import { SimulationEvent } from '@/lib/agent-types'
-import { ALL_SESSIONS, mergeSessions, scopedId, toSharedEvent } from '@/lib/all-sessions'
+import { ALL_SESSIONS, mergeSessions, scopedId, sessionOf, toSharedEvent, unscoped } from '@/lib/all-sessions'
 
 /** Wait for the replayed histories before merging them, so they play in order */
 const MERGE_DELAY_MS = 400
@@ -28,6 +28,8 @@ interface BridgeHookResult {
   disable1MContext: boolean
   /** Open a file in the VS Code editor */
   bridgeOpenFile: (filePath: string, line?: number) => void
+  /** Clear dead agents (ids as on the canvas) off the screen */
+  dismissAgents: (ids: string[]) => void
   /** Known sessions from the extension */
   sessions: SessionInfo[]
   /** Currently selected session ID */
@@ -376,6 +378,28 @@ export function useVSCodeBridge(): BridgeHookResult {
     })
   }, [])
 
+  /** Take dead agents off the screen. Recorded in the session's history as an event,
+   *  so tab switches and rebuilds replay it, and later work brings the agent back. */
+  const dismissAgents = useCallback((ids: string[]) => {
+    const selected = selectedSessionIdRef.current
+    for (const id of ids) {
+      const sessionId = sessionOf(id) ?? selected
+      if (!sessionId) continue
+      const buf = sessionEventsRef.current.get(sessionId) || []
+      const event: SimulationEvent = {
+        time: buf.reduce((t, e) => Math.max(t, e.time), 0),
+        type: 'agent_dismiss', payload: { name: unscoped(id) }, sessionId,
+      }
+      buf.push(event)
+      sessionEventsRef.current.set(sessionId, buf)
+      if (sessionSwitchPendingRef.current) continue
+      const session = knownSessionsRef.current.get(sessionId)
+      if (selected === sessionId) pendingEventsRef.current.push(event)
+      else if (selected === ALL_SESSIONS && session) pendingEventsRef.current.push(toSharedEvent(event, session, sharedBaseRef.current))
+    }
+    setEventVersion(v => v + 1)
+  }, [])
+
   const bridgeOpenFile = useCallback((filePath: string, line?: number) => {
     vscodeBridge?.openFile(filePath, line)
   }, [])
@@ -397,5 +421,6 @@ export function useVSCodeBridge(): BridgeHookResult {
     sessionsWithActivity,
     sharedViewVersion,
     removeSession,
+    dismissAgents,
   }
 }

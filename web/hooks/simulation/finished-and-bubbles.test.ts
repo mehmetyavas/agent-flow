@@ -44,9 +44,9 @@ test('overlapping bubbles move apart as groups; a pinned one stays put', () => {
   assert.ok(pinned.get('[B] 1')!.x > 200)
 })
 
-test('a session cluster does not push the team inside it', () => {
-  const agents = map(agent('s\u001f[A] 1'), agent('s\u001f[A] 2', { x: 100 }), agent('t\u001fmain', { x: 9000 }))
-  assert.equal(separateBubbles(agents, new Map(), [], 0.016).agents, agents)
+test('a session moves the team inside it as one, without pushing it apart', () => {
+  const agents = settle(map(agent('s\u001f[A] 1'), agent('s\u001f[A] 2', { x: 100 }), agent('t\u001fmain', { x: 9000 })))
+  assert.ok(Math.abs(agents.get('s\u001f[A] 2')!.x - agents.get('s\u001f[A] 1')!.x - 100) < 0.001)
 })
 
 test('overlapping sessions with teams of their own settle instead of flying apart', () => {

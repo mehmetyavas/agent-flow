@@ -1,10 +1,10 @@
 import type { Agent, ToolCallNode, Discovery } from '@/lib/agent-types'
-import { isFinished } from '@/lib/finished-agents'
+import { ghostIds } from '@/lib/finished-agents'
 import { NODE } from '@/lib/agent-types'
 import {
   BUBBLE_MAX_W, BUBBLE_GAP,
   TOOL_MAX_CARD_W, getDiscoveryCardDimensions,
-  AGENT_DRAW, HIT_DETECTION, BUBBLE_DRAW, TOOL_DRAW,
+  AGENT_DRAW, HIT_DETECTION, BUBBLE_DRAW, TOOL_DRAW, GHOST,
 } from '@/lib/canvas-constants'
 import { bubbleAlpha } from './bubble-utils'
 
@@ -17,15 +17,17 @@ export function findAgentAt(
   y: number,
   agents: Map<string, Agent>,
 ): string | null {
-  // Finished agents are drawn behind, so a working one wins an overlap
+  // The dead are drawn small and behind: a live agent wins an overlap, and among
+  // the dead the one drawn last
+  const ghosts = ghostIds(agents)
   let behind: string | null = null
   for (const [id, agent] of agents) {
-    const size = agent.isMain ? NODE.radiusMain : NODE.radiusSub
+    const size = (agent.isMain ? NODE.radiusMain : NODE.radiusSub) * (ghosts.has(id) ? GHOST.scale : 1)
     const dx = x - agent.x
     const dy = y - agent.y
     if (dx * dx + dy * dy >= size * size) continue
-    if (!isFinished(agent)) return id
-    behind ??= id
+    if (!ghosts.has(id)) return id
+    behind = id
   }
   return behind
 }
@@ -64,8 +66,9 @@ export function findBubbleAgentAt(
   agents: Map<string, Agent>,
   currentTime: number,
 ): string | null {
+  const ghosts = ghostIds(agents)
   for (const agent of agents.values()) {
-    if (agent.messageBubbles.length === 0) continue
+    if (agent.messageBubbles.length === 0 || ghosts.has(agent.id)) continue
     const radius = agent.isMain ? NODE.radiusMain : NODE.radiusSub
     const anchorX = agent.x + radius + AGENT_DRAW.bubbleAnchorOffset
     let cursorY = agent.y + AGENT_DRAW.bubbleCursorY

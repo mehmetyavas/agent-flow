@@ -4,6 +4,7 @@ import { useRef, useEffect, useState, useCallback } from 'react'
 import { Agent, Particle, Edge, Discovery, DepthParticle } from '@/lib/agent-types'
 import type { SimulationState } from '@/hooks/simulation/types'
 import { groupTeams } from '@/lib/teams'
+import { ghostIds } from '@/lib/finished-agents'
 import { getStateColor } from '@/lib/colors'
 import { ANIM_SPEED, PERF_OVERLAY, PERF_OVERLAY_ENABLED } from '@/lib/canvas-constants'
 import { BloomRenderer } from './bloom-renderer'
@@ -269,13 +270,18 @@ export function AgentCanvas({
       }
 
       drawDiscoveryConnections(ctx, discoveries, agents)
-      drawAgents(ctx, agents, selectedAgentId, hoveredAgentId, showStats, timeRef.current, true)
-      drawTeams(ctx, groupTeams(agents), agents)
-      drawEdges(ctx, edges, agents, toolCalls, activeEdgeIds, timeRef.current)
+      // The dead first, then everything alive on top of them
+      const ghosts = ghostIds(agents)
+      const teams = groupTeams(agents)
+      drawTeams(ctx, teams, agents, ghosts, true)
+      drawEdges(ctx, edges, agents, toolCalls, activeEdgeIds, timeRef.current, ghosts, true)
+      drawAgents(ctx, agents, selectedAgentId, hoveredAgentId, showStats, timeRef.current, ghosts, true)
+      drawTeams(ctx, teams, agents, ghosts, false)
+      drawEdges(ctx, edges, agents, toolCalls, activeEdgeIds, timeRef.current, ghosts, false)
       drawToolCalls(ctx, toolCalls, timeRef.current, selectedToolCallId)
       drawDiscoveries(ctx, discoveries, agents, selectedDiscoveryId)
-      drawAgents(ctx, agents, selectedAgentId, hoveredAgentId, showStats, timeRef.current, false)
-      drawMessageBubblesWorld(ctx, agents, simTimeRef.current)
+      drawAgents(ctx, agents, selectedAgentId, hoveredAgentId, showStats, timeRef.current, ghosts, false)
+      drawMessageBubblesWorld(ctx, agents, simTimeRef.current, ghosts)
       if (showCostOverlay) drawCostLabels(ctx, agents, toolCalls)
       drawParticles(ctx, particles, edgeMap, agents, toolCalls, timeRef.current)
       drawEffects(ctx, effectsRef.current)

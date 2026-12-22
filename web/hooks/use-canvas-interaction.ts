@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect, type MutableRefObject } from 
 import { Agent, ToolCallNode, Discovery, ANIM } from '@/lib/agent-types'
 import { CAMERA } from '@/lib/canvas-constants'
 import { findTeamAt, type Team } from '@/lib/teams'
+import { ghostIds } from '@/lib/finished-agents'
 import {
   findAgentAt as findAgentAtPure,
   findToolCallAt as findToolCallAtPure,
@@ -71,8 +72,18 @@ export function useCanvasInteraction({
   // ─── Hit detection wrappers ─────────────────────────────────────────────
 
   const findAgentAt = useCallback((x: number, y: number): string | null => {
-    return findAgentAtPure(x, y, drawPropsRef.current.agents)
-  }, [drawPropsRef])
+    const { agents, toolCalls, discoveries } = drawPropsRef.current
+    const id = findAgentAtPure(x, y, agents)
+    if (!id) return null
+    const ghosts = ghostIds(agents)
+    if (!ghosts.has(id)) return id
+    // Anything alive on top of a dead node takes the click instead
+    if (findBubbleAgentAtPure(x, y, agents, simTimeRef.current) || findToolCallAtPure(x, y, toolCalls)
+      || findDiscoveryAtPure(x, y, discoveries)) return null
+    const team = findTeamAt(x, y, agents)
+    const covered = team && !team.members.some(m => m.id === id) && team.members.some(m => !ghosts.has(m.id))
+    return covered ? null : id
+  }, [drawPropsRef, simTimeRef])
 
   const findToolCallAt = useCallback((x: number, y: number): string | null => {
     return findToolCallAtPure(x, y, drawPropsRef.current.toolCalls)
@@ -213,8 +224,13 @@ export function useCanvasInteraction({
             p.onToolCallClick?.(toolId)
           } else {
             const discId = findDiscoveryAt(pos.x, pos.y)
+            const team = discId ? null : findTeamAt(pos.x, pos.y, p.agents)
+            const ghosts = team && ghostIds(p.agents)
             if (discId) {
               p.onDiscoveryClick?.(discId)
+            } else if (team && team.members.every(m => ghosts!.has(m.id))) {
+              // A dead bubble opens its first member's card, which can clear the team
+              p.onAgentClick(team.members[0].id)
             } else {
               p.onAgentClick(null)
               p.onToolCallClick?.(null)

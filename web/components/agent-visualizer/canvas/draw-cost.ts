@@ -1,5 +1,5 @@
 import { Agent, ToolCallNode, NODE } from '@/lib/agent-types'
-import { isFinished } from '@/lib/finished-agents'
+import { ghostIds } from '@/lib/finished-agents'
 import { COLORS } from '@/lib/colors'
 import { COST_RATE, MODEL_FAMILY_COST, COST_DRAW, COST_PANEL, MIN_VISIBLE_OPACITY } from '@/lib/canvas-constants'
 import { formatTokens } from '@/lib/utils'
@@ -49,8 +49,9 @@ export function drawCostLabels(
 ) {
   const toolsByAgent = groupToolsByAgent(toolCalls)
 
+  const ghosts = ghostIds(agents)
   for (const [, agent] of agents) {
-    if (agent.opacity < MIN_VISIBLE_OPACITY || isFinished(agent)) continue
+    if (agent.opacity < MIN_VISIBLE_OPACITY || ghosts.has(agent.id)) continue
     const cost = agentCost(agent.tokensUsed, agent.model)
     if (cost < COST_DRAW.minDisplayCost) continue
 

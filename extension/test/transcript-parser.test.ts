@@ -130,6 +130,34 @@ describe('background subagents (#92)', () => {
     assert.equal(ofType(events, 'message').length, 0)
   })
 
+  it('shows a name again when it is launched a second time', () => {
+    const { events, feed } = setup()
+    for (const id of ['toolu_1', 'toolu_2']) {
+      feed(agentToolUse(id, 'Find callers'))
+      feed(agentToolResult(id, asyncLaunch()))
+      feed(taskNotification(id))
+    }
+    assert.deepEqual(events.map(e => e.type).filter(t => t === 'agent_spawn' || t === 'agent_complete'),
+      ['agent_spawn', 'agent_complete', 'agent_spawn', 'agent_complete'])
+  })
+
+  it('revives a subagent that a message resumed, until its next notification', () => {
+    const { session, events, feed } = setup()
+    session.subagentWatchers.set('/tmp/subagents/agent-abc123.jsonl', { agentName: 'Find callers' } as never)
+    const send = (id: string, result: object) => {
+      feed({ type: 'assistant', uuid: `a-${id}`, message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'SendMessage', input: { to: 'abc123' } }] } })
+      feed({ type: 'user', uuid: `r-${id}`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: JSON.stringify(result) }] }] } })
+    }
+    // Still running: the message is only queued
+    send('toolu_7', { success: true, message: 'Message queued for delivery to abc123' })
+    assert.equal(ofType(events, 'agent_spawn').length, 0)
+    send('toolu_8', { success: true, resumedAgentId: 'abc123' })
+    assert.deepEqual(ofType(events, 'agent_spawn').map(e => e.payload.name), ['Find callers'])
+    assert.equal(ofType(events, 'agent_complete').length, 0)
+    feed(taskNotification('toolu_8'))
+    assert.deepEqual(ofType(events, 'agent_complete').map(e => e.payload), [{ name: 'Find callers' }])
+  })
+
   it('completes it when the notification is queued while the parent is mid-turn', () => {
     const text = taskNotification('toolu_1', 'killed', 'Stopped').message.content
     const lines = [

@@ -6,6 +6,7 @@ import {
 import { COLORS } from '@/lib/colors'
 import { AGENT_SPAWN_DISTANCE, MAIN_SPAWN_GAP, TEAM } from '@/lib/canvas-constants'
 import { teamKey } from '@/lib/teams'
+import { ghostIds } from '@/lib/finished-agents'
 import { unscoped } from '@/lib/all-sessions'
 import { withTimelineModel } from '@/lib/timeline-models'
 import { pushTimelineBlock, type ProcessEventContext, type MutableEventState } from './process-event'
@@ -45,7 +46,11 @@ export function handleAgentSpawn(
   let x = 0, y = 0
   // Another session's agents are on screen: start beside them
   if (isMain && state.agents.size > 0) {
-    x = Math.max(...[...state.agents.values()].map(a => a.x)) + MAIN_SPAWN_GAP
+    // Dead ones take no room; with nothing alive, start beside them
+    const ghosts = ghostIds(state.agents)
+    const all = [...state.agents.values()]
+    const live = all.filter(a => !ghosts.has(a.id))
+    x = Math.max(...(live.length ? live : all).map(a => a.x)) + MAIN_SPAWN_GAP
   }
   if (parentId) {
     const parent = state.agents.get(parentId)
@@ -248,4 +253,22 @@ function recordTimelineModel(state: MutableEventState, agentName: string, model:
   if (!entry) return
   const updated = withTimelineModel(entry, model)
   if (updated !== entry) state.timelineEntries.set(agentName, updated)
+}
+
+/** The user cleared a dead agent off the screen, with whatever finished under it.
+ *  Kept in the event log, so rebuilt histories stay cleared and later work returns it. */
+export function handleAgentDismiss(
+  payload: Record<string, unknown>,
+  state: MutableEventState,
+): void {
+  const name = asString(payload.name)
+  const ghosts = ghostIds(state.agents)
+  if (!ghosts.has(name)) return
+  const gone = new Set([name])
+  // Children were added after their parents, so one pass finds them all
+  for (const [id, a] of state.agents) if (a.parentId && gone.has(a.parentId) && ghosts.has(id)) gone.add(id)
+  for (const id of gone) state.agents.delete(id)
+  for (const [id, tc] of state.toolCalls) if (gone.has(tc.agentId)) state.toolCalls.delete(id)
+  state.edges = state.edges.filter(e => !gone.has(e.from) && !gone.has(e.to))
+  state.discoveries = state.discoveries.filter(d => !gone.has(d.agentId))
 }

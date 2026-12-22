@@ -98,6 +98,9 @@ export interface TopBarProps {
   onTogglePanel: (panel: 'files' | 'transcript' | 'cost') => void
   onToggleTimeline: () => void
   onToggleMute: () => void
+  /** Dead agents on screen */
+  ghostCount: number
+  onClearGhosts: () => void
 }
 
 export const TopBar = memo(function TopBar({
@@ -107,6 +110,7 @@ export const TopBar = memo(function TopBar({
   agentCount, totalTokens,
   showFileAttention, showTranscript, showCostOverlay, showTimeline, isMuted,
   onTogglePanel, onToggleTimeline, onToggleMute,
+  ghostCount, onClearGhosts,
 }: TopBarProps) {
   return (
     <div className="absolute top-3 left-3 right-3 flex items-center gap-4 font-mono text-[10px]" style={{ zIndex: Z.info }}>
@@ -129,6 +133,17 @@ export const TopBar = memo(function TopBar({
       {/* Right-side info/controls */}
       <div className="flex items-center gap-4 flex-shrink-0" style={{ color: COLORS.textMuted }}>
         {isVSCode && <ConnectionIndicator status={connectionStatus} />}
+        {ghostCount > 0 && (
+          <button
+            type="button"
+            onClick={onClearGhosts}
+            aria-label={`Biten ${ghostCount} ajanı ekrandan kaldır`}
+            className="px-1.5 py-0.5 rounded transition-all"
+            style={{ background: COLORS.toggleInactive, border: `1px solid ${COLORS.toggleBorder}`, color: COLORS.textMuted }}
+          >
+            Bitenleri temizle ({ghostCount})
+          </button>
+        )}
         <span>{agentCount} agents</span>
         <span>
           {formatTokens(totalTokens)} tokens

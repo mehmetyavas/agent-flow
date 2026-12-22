@@ -173,6 +173,31 @@ export const FINISHED = {
   keepPerSession: 20,
 } as const
 
+/** Where bubbles and sessions come to rest */
+export const LAYOUT = {
+  /** Width to height the sessions are packed into */
+  aspect: 1.6,
+  /** Share of the way to its place covered per second */
+  pullRate: 3,
+  /** Room a lone agent and an orchestrator keep around themselves */
+  agentRadius: 75,
+  mainRadius: 90,
+  /** Space between sessions */
+  sessionGap: 60,
+} as const
+
+/** Dead things: dead sessions, and finished sub-agents and teams of live ones */
+export const GHOST = {
+  color: '#8a93a3',
+  /** Node size compared to a working one, also its click target */
+  scale: 0.7,
+  nodeAlpha: 0.45,
+  /** Hovered or selected */
+  focusAlpha: 0.85,
+  edgeAlpha: 0.12,
+  bubbleAlpha: 0.5,
+} as const
+
 export const TEAM = {
   padding: 60,
   memberDistance: 280,

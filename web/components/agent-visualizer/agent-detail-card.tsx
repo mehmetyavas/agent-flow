@@ -19,11 +19,16 @@ interface AgentDetailCardProps {
     currentTool?: string
   }
   onClose: () => void
+  /** Set for dead agents only: clears them off the screen, nothing else */
+  onRemove?: () => void
+  onRemoveTeam?: () => void
 }
 
 export function AgentDetailCard({
   agent,
   onClose,
+  onRemove,
+  onRemoveTeam,
 }: AgentDetailCardProps) {
   const contextPercent = Math.round((agent.tokensUsed / agent.tokensMax) * 100)
   const stateColor = getStateColor(agent.state)
@@ -91,6 +96,23 @@ export function AgentDetailCard({
         >
           <span className="animate-spin inline-block">⚙</span>
           {agent.currentTool}
+        </div>
+      )}
+
+      {onRemove && (
+        <div className="flex gap-1 text-[10px] font-mono">
+          {([['Ekrandan kaldır', onRemove], ['Ekibi kaldır', onRemoveTeam]] as const).map(([label, action]) => action && (
+            <button
+              key={label}
+              type="button"
+              onClick={action}
+              aria-label={`${label}: ${agent.name}`}
+              className="px-1.5 py-0.5 rounded transition-all"
+              style={{ background: COLORS.toggleInactive, border: `1px solid ${COLORS.toggleBorder}`, color: COLORS.textMuted }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       )}
 

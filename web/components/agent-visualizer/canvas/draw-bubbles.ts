@@ -9,9 +9,10 @@ export function drawMessageBubblesWorld(
   ctx: CanvasRenderingContext2D,
   agents: Map<string, Agent>,
   time: number,
+  ghosts: Set<string>,
 ) {
   for (const agent of agents.values()) {
-    if (agent.messageBubbles.length === 0) continue
+    if (agent.messageBubbles.length === 0 || ghosts.has(agent.id)) continue
 
     const radius = agent.isMain ? NODE.radiusMain : NODE.radiusSub
     const anchorX = agent.x + radius + AGENT_DRAW.bubbleAnchorOffset

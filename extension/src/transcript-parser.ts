@@ -139,6 +139,11 @@ function lineTaskNotification(entry: Record<string, unknown>): ReturnType<typeof
   return typeof text === 'string' ? parseTaskNotification(text.trim()) : null
 }
 
+/** Id of the finished subagent a SendMessage result says it woke, if any */
+function resumedAgentId(block: ToolResultBlock): string | undefined {
+  return /resumedAgentId\W+([0-9a-z]+)/.exec(JSON.stringify(block.content) ?? '')?.[1]
+}
+
 export class TranscriptParser {
   /** Per-subagent dedup state for inline progress events, keyed by parentToolUseID */
   private inlineSubagentState = new Map<string, {
@@ -151,7 +156,7 @@ export class TranscriptParser {
   private subagentChildNames = new Map<string, string>()
   /** Background Agent/Task launches waiting for their <task-notification>, keyed by tool_use ID.
    *  Their tool_result only confirms the launch; the real finish arrives later. */
-  private backgroundSubagents = new Map<string, { childName: string; parent: string; sessionId?: string }>()
+  private backgroundSubagents = new Map<string, { childName?: string; agentId?: string; parent: string; sessionId?: string }>()
 
   constructor(private delegate: TranscriptParserDelegate) {}
 
@@ -370,12 +375,10 @@ export class TranscriptParser {
     if (toolName === 'Task' || toolName === 'Agent') {
       const childName = resolveSubagentChildName(block.input)
       this.subagentChildNames.set(block.id, childName)
-      // Only emit spawn once per subagent name (file watcher may have already spawned it)
+      // Each launch is new work: a name used before brings its finished node back to life
       const session = sessionId ? this.delegate.getSession(sessionId) : undefined
-      if (!session?.spawnedSubagents.has(childName)) {
-        session?.spawnedSubagents.add(childName)
-        emitSubagentSpawn(this.delegate, agentName, childName, args, sessionId)
-      }
+      session?.spawnedSubagents.add(childName)
+      emitSubagentSpawn(this.delegate, agentName, childName, args, sessionId)
     }
 
     this.delegate.emit({
@@ -438,6 +441,14 @@ export class TranscriptParser {
         this.inlineSubagentState.delete(block.tool_use_id)
         this.emitSubagentFinished(childName, agentName, result, sessionId)
       }
+    }
+
+    // A message that woke a finished subagent: it runs until the notification for this call
+    const resumedId = toolName === 'SendMessage' ? resumedAgentId(block) : undefined
+    if (resumedId) {
+      this.backgroundSubagents.set(block.tool_use_id, { agentId: resumedId, parent: agentName, sessionId })
+      const childName = this.watchedAgentName(resumedId, sessionId)
+      if (childName) { emitSubagentSpawn(this.delegate, agentName, childName, childName, sessionId) }
     }
 
     // A Workflow run finishing: its subagents live under subagents/workflows/
@@ -509,7 +520,18 @@ export class TranscriptParser {
     const summary = notification.status === 'completed'
       ? notification.summary
       : `[${notification.status}] ${notification.summary}`.trim()
-    this.emitSubagentFinished(bg.childName, bg.parent, summary, sessionId)
+    const childName = bg.childName ?? this.watchedAgentName(bg.agentId, sessionId)
+    if (childName) { this.emitSubagentFinished(childName, bg.parent, summary, sessionId) }
+  }
+
+  /** Name of the subagent whose transcript is `agent-<agentId>.jsonl` */
+  private watchedAgentName(agentId: string | undefined, sessionId?: string): string | undefined {
+    const session = sessionId ? this.delegate.getSession(sessionId) : undefined
+    if (!agentId || !session) return undefined
+    for (const [filePath, state] of session.subagentWatchers) {
+      if (path.basename(filePath) === `agent-${agentId}.jsonl`) return state.agentName
+    }
+    return undefined
   }
 
   /**
@@ -640,6 +662,11 @@ export class TranscriptParser {
                 const childName = resultBlock.tool_use_id ? this.subagentChildNames.get(resultBlock.tool_use_id) : undefined
                 if (childName && parseAgentToolUseResult(entry.toolUseResult).isAsync) {
                   this.backgroundSubagents.set(resultBlock.tool_use_id, { childName, parent: ORCHESTRATOR_NAME, sessionId: session.sessionId })
+                }
+                const pendingName = session.pendingToolCalls.get(resultBlock.tool_use_id)?.name
+                const resumedId = pendingName === 'SendMessage' ? resumedAgentId(resultBlock) : undefined
+                if (resumedId) {
+                  this.backgroundSubagents.set(resultBlock.tool_use_id, { agentId: resumedId, parent: ORCHESTRATOR_NAME, sessionId: session.sessionId })
                 }
                 // Clear matched pending tool call
                 if (resultBlock.tool_use_id) {

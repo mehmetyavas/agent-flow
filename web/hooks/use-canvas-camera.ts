@@ -1,4 +1,5 @@
 import { useRef, useEffect, useCallback, type MutableRefObject } from 'react'
+import { cameraScope } from '@/lib/finished-agents'
 import { Agent, ToolCallNode, Discovery, ANIM, NODE } from '@/lib/agent-types'
 import { BUBBLE_HOLD, BUBBLE_FADE_OUT, BUBBLE_MAX_W, TOOL_CARD_W, TOOL_CARD_H, DISC_BOUNDS_HALF_W, DISC_BOUNDS_HALF_H } from '@/lib/canvas-constants'
 
@@ -100,8 +101,10 @@ export function useCanvasCamera({
     }
 
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+    const live = cameraScope(agents)
+    const framed = (id: string) => focusScope ? focusScope.has(id) : live(id)
     for (const [id, agent] of agents) {
-      if (focusScope && !focusScope.has(id)) continue
+      if (!framed(id)) continue
       const r = (agent.isMain ? NODE.radiusMain : NODE.radiusSub) + AUTOFIT_AGENT_PADDING
       minX = Math.min(minX, agent.x - r)
       maxX = Math.max(maxX, agent.x + r)
@@ -122,7 +125,7 @@ export function useCanvasCamera({
       }
     }
     for (const [, tool] of toolCalls) {
-      if (tool.opacity > 0.1 && (!focusScope || focusScope.has(tool.agentId))) {
+      if (tool.opacity > 0.1 && framed(tool.agentId)) {
         const halfW = TOOL_CARD_W / 2
         const halfH = TOOL_CARD_H / 2
         minX = Math.min(minX, tool.x - halfW)
@@ -132,7 +135,7 @@ export function useCanvasCamera({
       }
     }
     for (const disc of discoveries) {
-      if (disc.opacity > 0.1 && (!focusScope || focusScope.has(disc.agentId))) {
+      if (disc.opacity > 0.1 && framed(disc.agentId)) {
         minX = Math.min(minX, disc.x - DISC_BOUNDS_HALF_W)
         maxX = Math.max(maxX, disc.x + DISC_BOUNDS_HALF_W)
         minY = Math.min(minY, disc.y - DISC_BOUNDS_HALF_H)

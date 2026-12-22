@@ -170,6 +170,7 @@ export interface SimulationEvent {
     | 'subagent_return'
     | 'permission_requested'
     | 'agent_label'
+    | 'agent_dismiss'
   payload: Record<string, unknown>
   sessionId?: string
 }

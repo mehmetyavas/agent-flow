@@ -1,9 +1,9 @@
 import { Agent, NODE, ANIM } from '@/lib/agent-types'
 import { parseTeam, teamedIds } from '@/lib/teams'
-import { isFinished } from '@/lib/finished-agents'
+import { ghostFade } from '@/lib/finished-agents'
 import { COLORS, getStateColor, contextSegments } from '@/lib/colors'
 import {
-  AGENT_DRAW, CONTEXT_BAR, CONTEXT_RING, STATS_OVERLAY,
+  AGENT_DRAW, CONTEXT_BAR, CONTEXT_RING, STATS_OVERLAY, GHOST,
 } from '@/lib/canvas-constants'
 import { alphaHex, formatTokens } from '@/lib/utils'
 import { formatModelName } from '@/lib/utils'
@@ -309,12 +309,28 @@ function drawWaitingRipples(ctx: CanvasRenderingContext2D, agent: Agent, r: numb
   }
 }
 
-function drawAgentLabel(ctx: CanvasRenderingContext2D, agent: Agent, r: number, isHovered: boolean, inBubble: boolean) {
-  ctx.fillStyle = isHovered ? COLORS.textPrimary : COLORS.textDim
+/** A dead agent: a small grey outline with its names, nothing that glows or moves */
+function drawGhost(ctx: CanvasRenderingContext2D, agent: Agent, r: number, focused: boolean, inBubble: boolean) {
+  ctx.globalAlpha = (focused ? GHOST.focusAlpha : GHOST.nodeAlpha) * ghostFade(agent)
+  drawHexagon(ctx, agent.x, agent.y, r)
+  ctx.fillStyle = COLORS.nodeInterior
+  ctx.fill()
+  ctx.strokeStyle = GHOST.color
+  ctx.lineWidth = focused ? 2 : 1
+  ctx.setLineDash([4, 4])
+  ctx.stroke()
+  ctx.setLineDash([])
+  drawCenterIcon(ctx, agent, r, GHOST.color, false)
+  drawAgentLabel(ctx, agent, r, focused, inBubble, GHOST.color)
+}
+
+function drawAgentLabel(ctx: CanvasRenderingContext2D, agent: Agent, r: number, isHovered: boolean, inBubble: boolean, tint?: string) {
+  ctx.fillStyle = tint ?? (isHovered ? COLORS.textPrimary : COLORS.textDim)
   ctx.font = '10px monospace'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'top'
-  const maxLabelW = r * AGENT_DRAW.labelWidthMultiplier
+  // A shrunk ghost keeps the full label width, so its name stays readable
+  const maxLabelW = (tint ? r / GHOST.scale : r) * AGENT_DRAW.labelWidthMultiplier
   const tag = agent.parentId ? parseTeam(agent.name) : null
   // Without a bubble title, the label has to carry the task name
   const name = !tag ? agent.name : inBubble || tag.role === tag.team ? tag.role : `${tag.team} \u00B7 ${tag.role}`
@@ -323,7 +339,7 @@ function drawAgentLabel(ctx: CanvasRenderingContext2D, agent: Agent, r: number, 
 
   // Model above the node, clear of the context bar below it
   if (agent.model) {
-    ctx.fillStyle = COLORS.textPrimary
+    ctx.fillStyle = tint ?? COLORS.textPrimary
     ctx.font = 'bold 10px monospace'
     ctx.textBaseline = 'bottom'
     ctx.fillText(truncateText(ctx, formatModelName(agent.model), maxLabelW), agent.x, agent.y - r - AGENT_DRAW.labelYOffset)
@@ -353,12 +369,13 @@ export function drawAgents(
   hoveredAgentId: string | null,
   showStats: boolean,
   time: number,
-  /** Finished agents are drawn in an earlier pass, behind the working ones */
-  finished: boolean,
+  ghosts: Set<string>,
+  /** The dead are drawn in an earlier pass, behind everything alive */
+  dead: boolean,
 ) {
   const teamed = teamedIds(agents)
   for (const [id, agent] of agents) {
-    if (isFinished(agent) !== finished) continue
+    if (ghosts.has(id) !== dead) continue
     const radius = agent.isMain ? NODE.radiusMain : NODE.radiusSub
     const color = getStateColor(agent.state)
     const isHovered = id === hoveredAgentId
@@ -375,6 +392,11 @@ export function drawAgents(
     const r = radius * breathe * agent.scale
 
     ctx.save()
+    if (dead) {
+      drawGhost(ctx, agent, radius * GHOST.scale, isHovered || isSelected, teamed.has(id))
+      ctx.restore()
+      continue
+    }
     ctx.globalAlpha = agent.opacity
 
     drawDepthShadow(ctx, agent, r)

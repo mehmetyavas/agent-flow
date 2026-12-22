@@ -30,3 +30,34 @@ export function keptAgents(agents: Map<string, Agent>): Set<string> {
   }
   return kept
 }
+
+export function sessionKey(id: string): string {
+  return sessionOf(id) ?? ''
+}
+
+/** Sessions whose orchestrator has completed; an idle one is still alive */
+export function deadSessions(agents: Map<string, Agent>): Set<string> {
+  const dead = new Set<string>()
+  for (const a of agents.values()) if (a.isMain && a.state === 'complete') dead.add(sessionKey(a.id))
+  return dead
+}
+
+/** Agents drawn as dead: everything in a dead session, and finished sub-agents */
+export function ghostIds(agents: Map<string, Agent>): Set<string> {
+  const dead = deadSessions(agents)
+  const ghosts = new Set<string>()
+  for (const a of agents.values()) if (isFinished(a) || dead.has(sessionKey(a.id))) ghosts.add(a.id)
+  return ghosts
+}
+
+/** Which agents the camera frames: the live sessions, or all when none is live */
+export function cameraScope(agents: Map<string, Agent>): (id: string) => boolean {
+  const dead = deadSessions(agents)
+  const anyLive = [...agents.keys()].some(id => !dead.has(sessionKey(id)))
+  return id => !anyLive || !dead.has(sessionKey(id))
+}
+
+/** 1 while a ghost is kept, falling to 0 as one that is not kept fades away */
+export function ghostFade(agent: Agent): number {
+  return Math.min(1, agent.opacity / FINISHED.opacity)
+}

@@ -1,6 +1,7 @@
 import type { Agent } from './agent-types'
 import { NODE } from './agent-types'
 import { unscoped } from './all-sessions'
+import { ghostIds } from './finished-agents'
 import { MIN_VISIBLE_OPACITY, TEAM } from './canvas-constants'
 
 /**
@@ -70,7 +71,10 @@ export function teamTitle(team: Team): string {
 
 /** Team whose bubble or title is at the given canvas-space point; the last drawn wins */
 export function findTeamAt(x: number, y: number, agents: Map<string, Agent>): Team | null {
-  for (const team of groupTeams(agents).reverse()) {
+  // Live teams are drawn over the dead ones, so they are asked first
+  const ghosts = ghostIds(agents)
+  const dead = (t: Team) => Number(t.members.every(m => ghosts.has(m.id)))
+  for (const team of groupTeams(agents).reverse().sort((a, b) => dead(a) - dead(b))) {
     const bubble = teamBubble(team)
     if (!bubble) continue
     const dx = x - bubble.x, dy = y - bubble.y

@@ -1,9 +1,9 @@
 import { Agent, ToolCallNode, Particle, Edge, BEAM, ANIM } from '@/lib/agent-types'
 import { COLORS } from '@/lib/colors'
 import { teamedIds } from '@/lib/teams'
-import { isFinished } from '@/lib/finished-agents'
+import { ghostFade } from '@/lib/finished-agents'
 import { alphaHex } from '@/lib/utils'
-import { MIN_VISIBLE_OPACITY } from '@/lib/canvas-constants'
+import { MIN_VISIBLE_OPACITY, GHOST } from '@/lib/canvas-constants'
 
 export function bezierPoint(t: number, p0: number, p1: number, p2: number, p3: number) {
   const mt = 1 - t
@@ -107,13 +107,16 @@ export function drawEdges(
   toolCalls: Map<string, ToolCallNode>,
   activeEdgeIds: Set<string>,
   time: number,
+  ghosts: Set<string>,
+  dead: boolean,
 ) {
   const teamed = teamedIds(agents)
   for (const edge of edges) {
     // Team members hang off their bubble, which has its own beam (draw-teams.ts)
     const child = edge.type === 'parent-child' ? agents.get(edge.to) : undefined
     if (child && teamed.has(child.id)) continue
-    const dim = child && isFinished(child) ? child.opacity : 1
+    const end = child ?? agents.get(edge.from)
+    if (!end || ghosts.has(end.id) !== dead) continue
 
     const fromAgent = agents.get(edge.from)
     if (!fromAgent || fromAgent.opacity < MIN_VISIBLE_OPACITY) continue
@@ -123,27 +126,27 @@ export function drawEdges(
     const toX = target.x, toY = target.y
 
     const fromX = fromAgent.x, fromY = fromAgent.y
-    const hasActiveParticles = activeEdgeIds.has(edge.id)
-    const baseAlpha = hasActiveParticles ? BEAM.activeAlpha : BEAM.idleAlpha
+    const hasActiveParticles = !dead && activeEdgeIds.has(edge.id)
+    const baseAlpha = dead ? GHOST.edgeAlpha * ghostFade(end) : hasActiveParticles ? BEAM.activeAlpha : BEAM.idleAlpha
     const pulsing = hasActiveParticles ? Math.sin(time * ANIM.pulseSpeed) * 0.1 + 0.9 : 1
 
     const cp = computeControlPoints(fromX, fromY, toX, toY)
     if (!cp) continue
     const { cp1x, cp1y, cp2x, cp2y } = cp
 
-    const beamColor = edge.type === 'tool' ? COLORS.tool : COLORS.holoBase
+    const beamColor = dead ? GHOST.color : edge.type === 'tool' ? COLORS.tool : COLORS.holoBase
     const bw = edge.type === 'tool' ? BEAM.tool : BEAM.parentChild
 
     ctx.save()
 
     // Tapered beam: wider at source, thin at destination
     drawTaperedBezier(ctx, fromX, fromY, cp1x, cp1y, cp2x, cp2y, toX, toY,
-      bw.startW, bw.endW, beamColor, baseAlpha * pulsing * dim)
+      bw.startW, bw.endW, beamColor, baseAlpha * pulsing)
 
     // Active glow beam (wider, dimmer)
     if (hasActiveParticles) {
       drawTaperedBezier(ctx, fromX, fromY, cp1x, cp1y, cp2x, cp2y, toX, toY,
-        bw.startW + BEAM.glowExtra.startW, bw.endW + BEAM.glowExtra.endW, beamColor, BEAM.glowExtra.alpha * dim)
+        bw.startW + BEAM.glowExtra.startW, bw.endW + BEAM.glowExtra.endW, beamColor, BEAM.glowExtra.alpha)
     }
 
     ctx.restore()

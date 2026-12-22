@@ -12,7 +12,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { AgentEvent, SubagentState, WatchedSession, emitSubagentSpawn } from './protocol'
-import { SESSION_ID_DISPLAY, ORCHESTRATOR_NAME, SUBAGENT_ID_SUFFIX_LENGTH, generateSubagentFallbackName, resolveSubagentChildName } from './constants'
+import { ACTIVE_SESSION_AGE_S, SESSION_ID_DISPLAY, ORCHESTRATOR_NAME, SUBAGENT_ID_SUFFIX_LENGTH, generateSubagentFallbackName, resolveSubagentChildName } from './constants'
 import { readNewFileLines } from './fs-utils'
 import { TranscriptParser } from './transcript-parser'
 import { handlePermissionDetection, PermissionDetectionDelegate } from './permission-detection'
@@ -222,8 +222,10 @@ function startWatchingSubagentFile(
   // Pre-scan existing content for dedup IDs and determine if the subagent
   // is still active (has unmatched tool_use blocks = pending work).
   const pendingToolUseIds = new Set<string>()
+  let writtenRecently = false
   try {
     const stat = fs.statSync(filePath)
+    writtenRecently = Date.now() - stat.mtimeMs < ACTIVE_SESSION_AGE_S * 1000
     if (stat.size > 0) {
       const content = fs.readFileSync(filePath, 'utf-8')
       for (const line of content.split(/\r?\n/)) {
@@ -247,11 +249,12 @@ function startWatchingSubagentFile(
     }
   } catch (err) { log.debug('Subagent initial read failed:', err) }
 
-  // Only emit spawn for subagents that are still active (have pending work)
-  // AND haven't already been spawned by the transcript parser.
+  // Only emit spawn for subagents that are still active (have pending work).
+  // The name may be known from an earlier run in the pre-scanned history, so a
+  // known name counts as shown only when this transcript is not being written now.
   const alreadySpawned = session.spawnedSubagents.has(agentName)
   state.spawnEmitted = pendingToolUseIds.size > 0 || alreadySpawned
-  if (pendingToolUseIds.size > 0 && !alreadySpawned) {
+  if (pendingToolUseIds.size > 0 && (!alreadySpawned || writtenRecently)) {
     session.spawnedSubagents.add(agentName)
     emitSubagentSpawn(delegate, ORCHESTRATOR_NAME, agentName, agentName, sessionId)
   }
