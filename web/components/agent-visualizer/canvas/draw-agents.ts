@@ -4,6 +4,7 @@ import {
   AGENT_DRAW, CONTEXT_BAR, CONTEXT_RING, STATS_OVERLAY,
 } from '@/lib/canvas-constants'
 import { alphaHex, formatTokens } from '@/lib/utils'
+import { formatModelName } from '@/lib/utils'
 import { truncateText, drawHexagon, CLAUDE_SPARK_D, OPENAI_LOGO_D, OPENAI_LOGO_VIEWBOX } from './draw-misc'
 import { getAgentGlowSprite } from './render-cache'
 
@@ -314,6 +315,14 @@ function drawAgentLabel(ctx: CanvasRenderingContext2D, agent: Agent, r: number, 
   const maxLabelW = r * AGENT_DRAW.labelWidthMultiplier
   const agentLabel = truncateText(ctx, agent.name, maxLabelW)
   ctx.fillText(agentLabel, agent.x, agent.y + r + AGENT_DRAW.labelYOffset)
+
+  // Model above the node, clear of the context bar below it
+  if (agent.model) {
+    ctx.fillStyle = COLORS.textPrimary
+    ctx.font = 'bold 10px monospace'
+    ctx.textBaseline = 'bottom'
+    ctx.fillText(truncateText(ctx, formatModelName(agent.model), maxLabelW), agent.x, agent.y - r - AGENT_DRAW.labelYOffset)
+  }
 }
 
 function drawStatsOverlay(ctx: CanvasRenderingContext2D, agent: Agent, r: number) {

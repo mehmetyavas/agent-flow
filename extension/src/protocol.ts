@@ -151,6 +151,8 @@ export interface PendingToolCall {
   args: string
   filePath?: string
   startTime: number
+  /** Runs another agent CLI (opencode, agy): long by nature, not a permission wait. */
+  launchesAgent?: boolean
 }
 
 // ─── Session Types ──────────────────────────────────────────────────────────

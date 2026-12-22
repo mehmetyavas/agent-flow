@@ -209,7 +209,7 @@ export const AGENT_DRAW = {
   /** Agent name label Y offset from agent radius */
   labelYOffset: 8,
   /** Agent name label width multiplier of radius */
-  labelWidthMultiplier: 3,
+  labelWidthMultiplier: 6,
   /** Scanline gradient half-height */
   scanlineHalfH: 4,
   /** Scanline width = 2 * scanlineHalfH */

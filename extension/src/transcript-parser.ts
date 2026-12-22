@@ -5,6 +5,7 @@
  * keeping the parsing logic decoupled from file-watching concerns.
  */
 
+import { launchPattern } from './external-agents'
 import * as path from 'path'
 import {
   AgentEvent, PendingToolCall, WatchedSession,
@@ -108,6 +109,8 @@ function xmlTag(text: string, tag: string): string | undefined {
   if (!match) return undefined
   return match[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim()
 }
+
+const LAUNCH_PATTERN = launchPattern()
 
 /** Parse a `<task-notification>` block (sent when a background task stops). */
 export function parseTaskNotification(text: string): { toolUseId: string; status: string; summary: string } | null {
@@ -347,6 +350,7 @@ export class TranscriptParser {
       args,
       filePath,
       startTime: Date.now(),
+      launchesAgent: toolName === 'Bash' && LAUNCH_PATTERN.test(String(block.input.command ?? '')),
     })
 
     // Check if this is a subagent call (Task in older Claude Code, Agent in newer versions)
