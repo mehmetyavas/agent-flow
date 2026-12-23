@@ -1,3 +1,4 @@
+import { hostApp } from './front'
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { isAllowed, KEY_HEADER } from './api'
@@ -62,4 +63,10 @@ test('only the page of this process gets through', () => {
 test('an agent address opens the page; files and other paths do not', () => {
   for (const url of ['/', '/?x=1', '/index.html', '/kur-bakalim-1234abcd']) assert.ok(isPage(url), url)
   for (const url of ['/index.js', '/a/b', '/../x', '/favicon.ico']) assert.ok(!isPage(url), url)
+})
+
+test('a session is traced to the outermost app it runs in', () => {
+  const ps = '  1  0 /sbin/launchd\n 10  1 /Applications/Big App.app/Contents/MacOS/Big\n 11 10 /bin/zsh\n 12 11 /x/claude.app/Contents/MacOS/claude\n 20 1 node'
+  assert.equal(hostApp(ps, 12), '/Applications/Big App.app')
+  assert.equal(hostApp(ps, 20), null)
 })

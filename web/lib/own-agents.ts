@@ -11,6 +11,9 @@ export interface OwnAgent {
   model?: string
   activity: 'starting' | 'idle' | 'busy' | 'waiting' | 'exited'
   queue: QueuedJob[]
+  /** Size of its terminal */
+  cols: number
+  rows: number
 }
 
 export interface Task {

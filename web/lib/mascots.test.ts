@@ -51,6 +51,21 @@ test('a permission wait shows until the agent moves on', () => {
   assert.equal(look(w)[0].state, 'busy')
 })
 
+test('an agent of ours says itself that it waits, even before it has a session', () => {
+  const own = (over = {}) => ({ id: session.id, title: 'Benim', cwd: '/', activity: 'waiting' as const, queue: [], cols: 80, rows: 30, ...over })
+  const seen = mascotsOf(world(job()), new Map(), none, NOW, [own(), own({ id: 'yeni-9', title: 'Yeni' })])
+  assert.deepEqual(seen.map(m => [m.title, m.state, !!m.own]), [['Demo', 'asking', true], ['Yeni', 'asking', true]])
+})
+
+test('the step an agent is stuck on is told until it ends', () => {
+  const w = world(job())
+  const event = (type: string) => applyMessage(w, { type: 'agent-event', event: { time: 1, type, payload: { toolUseId: 't', tool: 'Bash', args: 'npm test' }, sessionId: session.id } }, NOW)
+  event('tool_call_start')
+  assert.equal(look(w)[0].step?.text, 'Bash: npm test')
+  event('tool_call_end')
+  assert.equal(look(w)[0].step, undefined)
+})
+
 test('ended and closed sessions have no face; the name given by the user is used', () => {
   const w = world()
   assert.equal(mascotsOf(w, new Map([[session.id, 'Mağaza']]), none, NOW)[0].path, '/magaza-aaaa1111')

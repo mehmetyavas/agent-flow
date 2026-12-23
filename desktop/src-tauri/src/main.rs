@@ -68,6 +68,12 @@ fn asked(app: &AppHandle, url: &Url) {
             let number = |name| value(name).and_then(|v| v.parse::<f64>().ok()).filter(|n| n.is_finite());
             if let (Some(w), Some(h)) = (number("w"), number("h")) { place_mascots(app, w, h) }
         }
+        // The keyboard is taken only while a card is open
+        "/__app/focus" => if let Some(mascots) = app.get_webview_window(MASCOTS) {
+            let on = value("on").as_deref() == Some("1");
+            let _ = mascots.set_focusable(on);
+            if on { let _ = mascots.set_focus(); }
+        },
         _ => {}
     }
 }
