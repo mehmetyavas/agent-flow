@@ -34,6 +34,8 @@ interface ChatPanelProps {
   conversation: ConversationMessage[]
   runtime?: 'claude' | 'codex'
   onClose: () => void
+  /** Brings up the window the agent runs in */
+  onGoTo?: () => void
   /** Brings the agent up close on the canvas */
   onFocus?: () => void
   /** Shown in the header while the panel is large and hides the detail card */
@@ -72,6 +74,7 @@ export function AgentChatPanel({
   conversation,
   runtime,
   onClose,
+  onGoTo,
   onFocus,
   context,
   size,
@@ -129,6 +132,7 @@ export function AgentChatPanel({
           className="mb-2 flex-shrink-0"
           actions={
             <>
+              {onGoTo && !session && <button type="button" className="icon-button" onClick={onGoTo} aria-label="Çalıştığı pencereye git" title="Çalıştığı pencereye git">↗</button>}
               {onFocus && <button type="button" className="icon-button" onClick={onFocus} aria-label="Ajana odaklan" title="Ajana odaklan">◎</button>}
               <button type="button" className="icon-button" onClick={size.toggle} aria-label={size.expanded ? 'Pencereyi küçült' : 'Pencereyi büyüt'} title={size.expanded ? 'Küçült' : 'Büyüt'}>
                 {size.expanded ? '⤡' : '⤢'}
@@ -167,7 +171,7 @@ export function AgentChatPanel({
           </div>
         </PanelHeader>
 
-        {session && <SessionId key={session.sessionId} {...session} />}
+        {session && <SessionId key={session.sessionId} {...session} onGoTo={onGoTo} />}
 
         {tabs.length > 1 && (
           <div role="tablist" className="panel-tabs">

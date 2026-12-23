@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { applyMessage, forgetNews, mascotsOf, NEWS_MS, type MascotWorld } from './mascots'
+import { applyMessage, forgetNews, mascotsOf, NEWS_MS, RECENT_MS, takeNotices, type MascotWorld } from './mascots'
 import type { AgentJob } from './bridge-types'
 
 const NOW = 1_800_000_000_000
@@ -27,6 +27,22 @@ test('a job that ends while watched is told with its time and summary', () => {
   assert.equal(look(w, NOW + NEWS_MS)[0].state, 'idle')
 })
 
+test('a finished request is notified once, with the report that came after it', () => {
+  const w = world(job(), job({ id: 's1', kind: undefined }))
+  applyMessage(w, history(job({ status: 'done', end: NOW }), job({ id: 's1', kind: undefined, status: 'done', end: NOW })), NOW)
+  assert.deepEqual(takeNotices(w, NOW), [])
+  applyMessage(w, history(job({ status: 'done', end: NOW, summary: 'Bitti.' })), NOW + 500)
+  assert.deepEqual(takeNotices(w, NOW + 2000), [{ session: session.id, title: '✓ · 1 dk 0 sn', text: 'Bitti.' }])
+  assert.deepEqual(takeNotices(w, NOW + 9000), [])
+})
+
+test('neither old history nor what the user stopped is notified', () => {
+  assert.deepEqual(takeNotices(world(job({ status: 'done', end: NOW - 1000 })), NOW + 9000), [])
+  const w = world(job())
+  applyMessage(w, history(job({ status: 'stopped', end: NOW })), NOW)
+  assert.deepEqual(takeNotices(w, NOW + 9000), [])
+})
+
 test('the history sent on connecting is not news', () => {
   assert.equal(look(world(job({ status: 'done', end: NOW - 1000 })))[0].bubble, undefined)
 })
@@ -49,6 +65,27 @@ test('a permission wait shows until the agent moves on', () => {
   assert.equal(look(w)[0].state, 'asking')
   event('tool_call_end')
   assert.equal(look(w)[0].state, 'busy')
+})
+
+test('an agent without work for ten minutes has no face until it works again', () => {
+  const w = world()
+  const later = NOW + RECENT_MS
+  assert.equal(look(w, later - 1).length, 1)
+  assert.equal(look(w, later).length, 0)
+  applyMessage(w, history(job({ status: 'done', end: NOW })), later)
+  assert.equal(look(w, later).length, 0)
+  applyMessage(w, { type: 'agent-event', event: { time: 1, type: 'tool_call_end', payload: {}, sessionId: session.id } }, later)
+  assert.equal(look(w, later).length, 1)
+})
+
+test('long silent work keeps its face; what a waiting session left open does not', () => {
+  const later = NOW + RECENT_MS
+  assert.equal(look(world(job()), later)[0].state, 'busy')
+  const w: MascotWorld = new Map()
+  applyMessage(w, { type: 'session-list', sessions: [{ ...session, waiting: true }] }, NOW)
+  applyMessage(w, history(job()), NOW)
+  applyMessage(w, { type: 'agent-event', event: { time: 1, type: 'agent_complete', payload: {}, sessionId: session.id } }, later)
+  assert.equal(look(w, later).length, 0)
 })
 
 test('ended and closed sessions have no face; the name given by the user is used', () => {

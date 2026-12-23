@@ -3,11 +3,14 @@ import type { AgentEvent, AgentJob, SessionInfo } from './bridge-types'
 import { agentPath } from './agent-address'
 import { formatDuration } from './job-history'
 import { staysClosed, type Closed } from './closed-agents'
+import { hiddenAsWaiting } from './waiting-sessions'
 
 export const MASCOT_PATH = '/maskot'
 /** How long a finished job stays news */
 export const NEWS_MS = 14_000
 export const MASCOTS_MAX = 7
+/** An agent without work for this long has no face; the main screen still lists it */
+export const RECENT_MS = 10 * 60_000
 /** A permission wait is a guess from silence, so it must not last for ever */
 const ASKING_MAX_MS = 30 * 60_000
 
@@ -16,7 +19,11 @@ interface Entry {
   jobs: Map<string, AgentJob>
   model?: string
   askingSince?: number
+  /** Last work seen here; the session's own time is only as fresh as its last announcement */
+  workedAt?: number
   news?: { job: AgentJob; at: number }
+  /** Requests that ended while we watched and have not been told yet, with when */
+  ended?: Map<string, number>
 }
 
 export type MascotWorld = Map<string, Entry>
@@ -50,7 +57,10 @@ function applyJobs(entry: Entry, jobs: unknown, now: number) {
     entry.jobs.set(job.id, job)
     // Only what ends while we watch is news, not the history sent on connecting
     const justEnded = before ? !finished(before) : now - (job.end ?? 0) < 5000 && entry.jobs.size > jobs.length
-    if (finished(job) && justEnded) entry.news = { job, at: now }
+    if (finished(job) && justEnded) {
+      entry.news = { job, at: now }
+      if (job.kind === 'request') (entry.ended ??= new Map()).set(job.id, now)
+    }
     else if (entry.news?.job.id === job.id) entry.news.job = job
   }
 }
@@ -90,7 +100,14 @@ export function applyMessage(world: MascotWorld, message: RelayMessage, now: num
       if (entry) entry.session = { ...entry.session, label: message.label }
       break
     }
-    case 'agent-event': applyEvent(world, message.event, now); break
+    case 'agent-event': {
+      const { type, sessionId } = message.event
+      const entry = sessionId ? world.get(sessionId) : undefined
+      // The past of a session found waiting is sent as events too, and is not work
+      if (entry && !entry.session.waiting && type !== 'agent_history' && type !== 'context_update') entry.workedAt = now
+      applyEvent(world, message.event, now)
+      break
+    }
     case 'agent-event-batch': for (const e of message.events) applyEvent(world, e, now); break
   }
 }
@@ -98,6 +115,27 @@ export function applyMessage(world: MascotWorld, message: RelayMessage, now: num
 /** Nothing that ended before the faces came on screen is news */
 export function forgetNews(world: MascotWorld): void {
   for (const entry of world.values()) entry.news = undefined
+}
+
+/** The report of a job can come a moment after its end */
+const REPORT_MS = 1500
+
+export interface Notice { session: string; title: string; text: string }
+
+/** Requests that have ended, each given once. What the user stopped is no news to them */
+export function takeNotices(world: MascotWorld, now: number): Notice[] {
+  const notices: Notice[] = []
+  for (const [session, entry] of world) {
+    for (const [id, at] of entry.ended ?? []) {
+      if (now - at < REPORT_MS) continue
+      entry.ended!.delete(id)
+      const job = entry.jobs.get(id)
+      if (!job || (job.status !== 'done' && job.status !== 'error')) continue
+      const { head, text } = newsBubble({ job })
+      notices.push({ session, title: head, text: text.slice(0, 300) })
+    }
+  }
+  return notices
 }
 
 const oneLine = (text: string) => text.replace(/[*`#]+/g, '').replace(/\s+/g, ' ').trim()
@@ -120,9 +158,16 @@ export function hueOf(id: string): number {
   return [195, 265, 160, 310, 220, 130, 285, 178][h % 8]
 }
 
-export function mascotsOf(world: MascotWorld, titles: ReadonlyMap<string, string>, closed: Closed, now: number): Mascot[] {
+function isRecent({ session, jobs, workedAt = 0 }: Entry, now: number): boolean {
+  if (now - Math.max(session.lastActivityTime, workedAt) < RECENT_MS) return true
+  // A long build is silent but still work; what a waiting session left open is not
+  return !session.waiting && [...jobs.values()].some(j => !finished(j))
+}
+
+export function mascotsOf(world: MascotWorld, titles: ReadonlyMap<string, string>, closed: Closed, now: number, showWaiting = true): Mascot[] {
   return [...world.values()]
-    .filter(({ session }) => session.status === 'active' && !staysClosed(closed, session.id, session.lastActivityTime))
+    .filter(entry => isRecent(entry, now))
+    .filter(({ session }) => session.status === 'active' && !hiddenAsWaiting(session, showWaiting) && !staysClosed(closed, session.id, session.lastActivityTime))
     .sort((a, b) => a.session.startTime - b.session.startTime)
     .map(({ session, jobs, askingSince, news }) => {
       const running = [...jobs.values()].filter(j => j.status === 'running')

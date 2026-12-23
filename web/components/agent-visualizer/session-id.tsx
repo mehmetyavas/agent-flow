@@ -4,8 +4,8 @@ import { useEffect, useState } from 'react'
 import { COLORS } from '@/lib/colors'
 import { resumeCommand, type AgentClient } from '@/lib/resume-command'
 
-/** Which session this is, where it runs, and how to continue it in a terminal */
-export function SessionId({ sessionId, client, cwd }: { sessionId: string; client?: AgentClient; cwd?: string }) {
+/** Which session this is, where it runs, and how to go there or continue it in a terminal */
+export function SessionId({ sessionId, client, cwd, onGoTo }: { sessionId: string; client?: AgentClient; cwd?: string; onGoTo?: () => void }) {
   const [copied, setCopied] = useState<string | null>(null)
   useEffect(() => {
     if (!copied) return
@@ -35,6 +35,12 @@ export function SessionId({ sessionId, client, cwd }: { sessionId: string; clien
         <div className="truncate" title={sessionId}>{sessionId}</div>
       </div>
       <div className="flex flex-wrap gap-1">
+        {onGoTo && (
+          <button type="button" onClick={onGoTo} className="px-2 py-0.5 rounded flex-shrink-0"
+            style={{ background: COLORS.tabSelectedBg, border: `1px solid ${COLORS.tabSelectedBorder}`, color: COLORS.holoBright }}>
+            ↗ Çalıştığı yere git
+          </button>
+        )}
         {button('id', 'Kimlik', sessionId)}
         {command && button('command', 'Devam komutu', command)}
         {copied === 'failed' && <span role="alert">Kopyalanamadı, elle seç</span>}

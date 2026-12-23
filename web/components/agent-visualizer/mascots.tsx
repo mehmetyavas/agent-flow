@@ -1,24 +1,28 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { applyMessage, forgetNews, mascotsOf, MASCOTS_MAX, type Mascot, type MascotWorld } from '@/lib/mascots'
+import { applyMessage, forgetNews, mascotsOf, MASCOTS_MAX, takeNotices, type Mascot, type MascotWorld } from '@/lib/mascots'
 import { loadClosed } from '@/lib/closed-agents'
+import { loadShowWaiting } from '@/lib/waiting-sessions'
+import { canGoTo, goTo, inApp, tell } from '@/lib/desktop'
 import { loadTitles } from '@/lib/session-titles'
 
 const STATE_TEXT: Record<Mascot['state'], string> = {
   busy: 'çalışıyor', idle: 'boşta', asking: 'seni bekliyor olabilir', happy: 'işini bitirdi', sad: 'işi yarım kaldı',
 }
 
-/** The desktop app catches these addresses before anything is loaded; a plain browser just opens the page */
-const inApp = () => '__AJAN_EKRANI__' in window
-const tell = (what: string, params: Record<string, string>) =>
-  window.location.assign(`/__app/${what}?${new URLSearchParams(params)}`)
-const open = (path: string) => inApp() ? tell('open', { path }) : window.location.assign(path)
+/** To the window the agent runs in; where that cannot be brought up, to its page here */
+const visit = ({ id, path }: Mascot) =>
+  canGoTo() ? goTo(id, path) : inApp() ? tell('open', { path }) : window.location.assign(path)
 
 function useMascots(): Mascot[] {
   const world = useRef<MascotWorld>(new Map())
   const [mascots, setMascots] = useState<Mascot[]>([])
   useEffect(() => {
     const show = () => {
-      const next = mascotsOf(world.current, loadTitles(), loadClosed(), Date.now())
+      const next = mascotsOf(world.current, loadTitles(), loadClosed(), Date.now(), loadShowWaiting())
+      for (const { session, title, text } of takeNotices(world.current, Date.now())) {
+        const m = next.find(m => m.id === session)
+        if (m && inApp()) tell('notify', { title: `${m.title} ${title}`, text, path: m.path })
+      }
       setMascots(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next)
     }
     const source = new EventSource('/events')
@@ -33,10 +37,22 @@ function useMascots(): Mascot[] {
   return mascots
 }
 
+/** Over the other windows or behind them; the desktop app decides, as its tray menu can change it too */
+function useBehind(): boolean {
+  const read = () => (window as { __MASKOT_ARKADA__?: boolean }).__MASKOT_ARKADA__ === true
+  const [behind, setBehind] = useState(read)
+  useEffect(() => {
+    const onLayer = () => setBehind(read())
+    window.addEventListener('mascots-layer', onLayer)
+    return () => window.removeEventListener('mascots-layer', onLayer)
+  }, [])
+  return behind
+}
+
 function Face({ state }: { state: Mascot['state'] }) {
   const line = { fill: 'none', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round' as const }
   return (
-    <svg viewBox="0 0 56 56" width="56" height="56" aria-hidden="true">
+    <svg viewBox="0 0 56 56" width="28" height="28" aria-hidden="true">
       {state === 'idle' ? <path d="M15 27q4 3 8 0M33 27q4 3 8 0" {...line} />
         : state === 'happy' ? <path d="M15 27q4-6 8 0M33 27q4-6 8 0" {...line} />
           : <g className="mascot-eyes" fill="currentColor"><ellipse cx="19" cy="25" rx="3.4" ry="4.6" /><ellipse cx="37" cy="25" rx="3.4" ry="4.6" /></g>}
@@ -50,11 +66,16 @@ function Face({ state }: { state: Mascot['state'] }) {
 
 export function Mascots() {
   const all = useMascots()
+  const [everyone, setEveryone] = useState(false)
   // Whoever has something to say or do keeps a place when there is no room for everyone
   const shown = useMemo(() => {
+    if (everyone) return all
     const first = [...all].sort((a, b) => Number(a.state === 'idle') - Number(b.state === 'idle')).slice(0, MASCOTS_MAX)
     return all.filter(m => first.includes(m))
-  }, [all])
+  }, [all, everyone])
+  const behind = useBehind()
+  // Names open to the left while the pointer is here; the faces keep their places
+  const [near, setNear] = useState(false)
   const list = useRef<HTMLUListElement>(null)
 
   // The window is only as big as what it shows: the rest of the screen stays clickable
@@ -62,25 +83,39 @@ export function Mascots() {
     if (!inApp() || !list.current) return
     const box = list.current.getBoundingClientRect()
     tell('size', { w: String(Math.ceil(box.width)), h: String(Math.ceil(box.height)) })
-  }, [shown])
+  }, [shown, near, behind])
 
   return (
-    <ul ref={list} className="mascots" aria-label="Ajanlar">
+    <ul ref={list} className="mascots" style={{ maxHeight: window.screen.availHeight - 40 }} aria-label="Ajanlar" onMouseEnter={() => setNear(true)} onMouseLeave={() => setNear(false)}>
       {shown.map(m => (
-        <li key={m.id}>
+        <li key={m.id} className="mascot-row">
           <button type="button" className={`mascot mascot-${m.state}`} style={{ '--hue': m.hue } as React.CSSProperties}
-            onClick={() => open(m.path)}
+            onClick={() => visit(m)}
             aria-label={`${m.title}: ${STATE_TEXT[m.state]}${m.bubble ? `. ${m.bubble.head} ${m.bubble.text}` : ''}`}>
             {m.bubble && <span className="mascot-bubble"><b>{m.bubble.head}</b><span>{m.bubble.text}</span></span>}
+            {near && !m.bubble && <span className="mascot-name">{m.title}</span>}
             <span className="mascot-body">
               <span className="mascot-ball"><Face state={m.state} /></span>
               {m.helpers > 0 && <span className="mascot-helpers">{m.helpers}</span>}
-              <span className="mascot-name">{m.title}</span>
             </span>
           </button>
         </li>
       ))}
-      {shown.length < all.length && <li className="mascot-more">+{all.length - shown.length}</li>}
+      {all.length > MASCOTS_MAX && (
+        <li>
+          <button type="button" className="mascot-layer mascot-more" aria-expanded={everyone} onClick={() => setEveryone(e => !e)}
+            aria-label={everyone ? 'Daha az göster' : `${all.length - shown.length} ajan daha göster`}>
+            {everyone ? '−' : `+${all.length - shown.length}`}
+          </button>
+        </li>
+      )}
+      {shown.length > 0 && inApp() && (
+        <li className="mascot-foot">
+          {near && <button type="button" className="mascot-layer" onClick={() => tell('layer', { to: behind ? 'front' : 'back' })}>
+            {behind ? '↑ Öne al' : '↓ Arkaya al'}
+          </button>}
+        </li>
+      )}
     </ul>
   )
 }

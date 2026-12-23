@@ -27,6 +27,8 @@ import { loadTitles, renameSession, titleResolver, titleAgents, titleTimeline } 
 import { onlySession } from "@/lib/focus-view"
 import { menuActions } from "@/lib/context-actions"
 import { scopedId } from "@/lib/all-sessions"
+import { canGoTo, goTo } from "@/lib/desktop"
+import { agentPath } from "@/lib/agent-address"
 import { TitleInput } from "./title-input"
 import { useOwnAgents } from "@/hooks/use-own-agents"
 import { useAgentAddress } from "@/hooks/use-agent-address"
@@ -615,6 +617,8 @@ export function AgentVisualizer() {
         onRename={selectedAgent?.isMain && panelSession ? name => rename(panelSession, name) : undefined}
         session={selectedAgent?.isMain && panelSession && !bridge.useMockData
           ? { sessionId: selectedAgent.runId ?? panelSession, client: selectedAgent.client, cwd: selectedAgent.cwd } : undefined}
+        onGoTo={panelSession && !bridge.useMockData && canGoTo()
+          ? () => goTo(panelSession, agentPath(panelTitle ?? '', panelSession)) : undefined}
         page={focus ?? undefined}
         history={showHistory ? {
           ...panelWork,
@@ -740,6 +744,9 @@ export function AgentVisualizer() {
         sessions={titledSessions}
         selectedSessionId={bridge.selectedSessionId}
         sessionsWithActivity={bridge.sessionsWithActivity}
+        waitingCount={bridge.waitingCount}
+        showWaiting={bridge.showWaiting}
+        onShowWaiting={bridge.setShowWaiting}
         onSelectSession={id => { if (id === ALL_SESSIONS) exitFocus(); bridge.selectSession(id) }}
         onCloseSession={id => handleCloseSession(id)}
         onRenameSession={rename}
