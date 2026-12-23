@@ -32,11 +32,13 @@ const pageKey = () => typeof document === 'undefined' ? undefined
 /** False in VS Code, the dev server and the demo, which cannot start agents */
 export const canStartAgents = () => !!pageKey()
 
+/** `body`: a picture goes as it is, anything else as JSON */
 export async function api(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  const raw = body instanceof Blob
   const res = await fetch(`/api/${path}`, {
     method, signal,
-    headers: { 'x-agent-flow-key': pageKey() ?? '', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: { 'x-agent-flow-key': pageKey() ?? '', ...(body === undefined ? {} : { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }) },
+    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
   })
   if (!res.ok) {
     const { error } = await res.json().catch(() => ({ error: '' }))

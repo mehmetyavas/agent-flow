@@ -7,6 +7,7 @@ import { randomBytes, timingSafeEqual } from 'crypto'
 import * as http from 'http'
 import { isLoopbackHost } from '../../../extension/src/request-guard'
 import { listFolders, readConfig } from './config'
+import { MAX_IMAGE, saveImage } from './images'
 import { readTasks } from './tasks'
 import { Terminals } from './terminals'
 
@@ -21,15 +22,19 @@ export function isAllowed(headers: http.IncomingHttpHeaders, key: string): boole
   return given.length === expected.length && timingSafeEqual(given, expected)
 }
 
-async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readBytes(req: http.IncomingMessage, max: number): Promise<Buffer> {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > MAX_BODY) throw new Error('İstek çok büyük')
+    if (size > max) throw new Error('İstek çok büyük')
     chunks.push(chunk)
   }
-  const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+  return Buffer.concat(chunks)
+}
+
+async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const body = JSON.parse((await readBytes(req, MAX_BODY)).toString('utf8') || '{}')
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('İstek geçersiz')
   return body
 }
@@ -82,6 +87,10 @@ export function createAgentsApi(terminals = new Terminals(), key = randomBytes(3
           if (typeof data !== 'string') throw new Error('data gerekli')
           terminals.input(id, data)
           return reply(200, {})
+        }
+        case 'POST agents/:id/images': {
+          if (!terminals.list().some(a => a.id === id && a.activity !== 'exited')) return reply(404, { error: 'Ajan bulunamadı' })
+          return reply(201, { path: saveImage(await readBytes(req, MAX_IMAGE)) })
         }
         case 'POST agents/:id/size': {
           const { cols, rows } = await readBody(req)

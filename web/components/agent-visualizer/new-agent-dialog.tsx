@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Z } from '@/lib/agent-types'
 import { COLORS } from '@/lib/colors'
 import { api, type Job } from '@/lib/own-agents'
+import { FolderField, folderName } from './folder-field'
 import { stopPropagationHandlers } from './shared-ui'
 
 const MODELS = [['', 'Varsayılan model'], ['claude-opus-5-6', 'Opus 5.6'], ['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-haiku-5-5', 'Haiku 5.5']]
@@ -32,7 +33,7 @@ export function NewAgentDialog({ job, project, cols, onStarted, onClose }: NewAg
     ref.current?.showModal()
     api('GET', 'folders').then(r => r.json()).then(({ folders, projects }: { folders: string[]; projects: Record<string, string> }) => {
       setFolders(folders)
-      const match = project && (projects[project] ?? folders.find(f => f.split(/[/\\]/).pop()!.toLowerCase() === project.toLowerCase()))
+      const match = project && (projects[project] ?? folders.find(f => folderName(f).toLowerCase() === project.toLowerCase()))
       if (match) setCwd(current => current || match)
     }).catch(e => setError(e.message))
   }, [project])
@@ -63,11 +64,8 @@ export function NewAgentDialog({ job, project, cols, onStarted, onClose }: NewAg
       <form className="space-y-3" onSubmit={e => { e.preventDefault(); void start() }}>
         <h2 id="new-agent-title" className="text-[14px]">Yeni ajan</h2>
         {job && <p className="line-clamp-3" style={{ color: COLORS.textMuted }}>İlk işi: {job.label}</p>}
-        <label className="block space-y-1">
-          <span>Klasör</span>
-          <input autoFocus required list="agent-folders" value={cwd} onChange={e => setCwd(e.target.value)} className="w-full rounded px-2 py-1.5" style={field} />
-          <datalist id="agent-folders">{folders.map(f => <option key={f} value={f} />)}</datalist>
-        </label>
+        <FolderField folders={folders} value={cwd} onChange={setCwd} style={field}
+          onPick={f => { setCwd(f); setTitle(t => t || folderName(f).slice(0, 60)) }} />
         <label className="block space-y-1">
           <span>Ad</span>
           <input required maxLength={60} value={title} onChange={e => setTitle(e.target.value)} className="w-full rounded px-2 py-1.5" style={field} />

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { isAllowed, KEY_HEADER } from './api'
+import { imageType } from './images'
 import { JobQueue } from './job-queue'
 import { parseTasks } from './tasks'
 import { isPage } from '../static'
@@ -39,6 +40,15 @@ test('a removed job is never sent', () => {
 
 test('text cannot break out of the paste it is sent as', () => {
   assert.equal(asPaste('a\r\nb\u001b[201~\u0003c'), '\u001b[200~a\nb[201~c\u001b[201~')
+})
+
+test('only real pictures are taken, whatever they are called', () => {
+  assert.equal(imageType(Buffer.from('89504e470d0a1a0a00', 'hex')), 'png')
+  assert.equal(imageType(Buffer.from('ffd8ffe0', 'hex')), 'jpg')
+  assert.equal(imageType(Buffer.from('GIF89a..')), 'gif')
+  assert.equal(imageType(Buffer.from('RIFF0000WEBPVP8 ')), 'webp')
+  assert.equal(imageType(Buffer.from('<svg onload=x>')), undefined)
+  assert.equal(imageType(Buffer.alloc(0)), undefined)
 })
 
 test('typed text keeps its lines in one message', () => {

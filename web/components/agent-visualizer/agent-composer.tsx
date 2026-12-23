@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { COLORS } from '@/lib/colors'
+import { imagesIn, uploadImages } from '@/lib/images'
 import { api, type OwnAgent } from '@/lib/own-agents'
 
 const ACTIVITY: Record<OwnAgent['activity'], string> = {
@@ -27,6 +28,15 @@ export function AgentComposer({ agent, onChanged, onClosed }: { agent: OwnAgent;
   const send = async () => {
     if (text.trim() && await run(api('POST', `agents/${agent.id}/send`, { text }))) setText('')
   }
+  const addImages = async (e: { preventDefault: () => void }, images: File[]) => {
+    if (images.length === 0) return
+    e.preventDefault()
+    try {
+      const paths = await uploadImages(agent.id, images)
+      setText(t => [t.trimEnd(), ...paths].filter(Boolean).join(' ') + ' ')
+      setError('')
+    } catch (e) { setError((e as Error).message) }
+  }
   const ready = agent.activity === 'idle' || agent.activity === 'busy'
 
   return (
@@ -49,9 +59,12 @@ export function AgentComposer({ agent, onChanged, onClosed }: { agent: OwnAgent;
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (ready) void send() }
           }}
+          onPaste={e => void addImages(e, imagesIn(e.clipboardData))}
+          onDragOver={e => e.preventDefault()}
+          onDrop={e => void addImages(e, imagesIn(e.dataTransfer))}
           rows={2}
           aria-label={`${agent.title} ajanına yaz`}
-          placeholder={ready ? 'Yaz, Enter ile gönder' : 'Önce Terminal sekmesinden cevap ver'}
+          placeholder={ready ? 'Yaz ya da resim yapıştır, Enter ile gönder' : 'Önce Terminal sekmesinden cevap ver'}
           className="w-full resize-none rounded px-2 py-1.5 outline-none focus-visible:ring-1"
           style={{ background: COLORS.holoBg03, border: `1px solid ${COLORS.toggleBorder}`, color: COLORS.textPrimary }}
         />
