@@ -1,24 +1,27 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { applyMessage, forgetNews, mascotsOf, MASCOTS_MAX, takeNotices, type Mascot, type MascotWorld } from '@/lib/mascots'
+import { useOwnAgents } from '@/hooks/use-own-agents'
 import { loadClosed } from '@/lib/closed-agents'
 import { loadShowWaiting } from '@/lib/waiting-sessions'
 import { canGoTo, goTo, inApp, tell } from '@/lib/desktop'
 import { loadTitles } from '@/lib/session-titles'
+import { MascotCard } from './mascot-card'
 
 const STATE_TEXT: Record<Mascot['state'], string> = {
   busy: 'çalışıyor', idle: 'boşta', asking: 'seni bekliyor olabilir', happy: 'işini bitirdi', sad: 'işi yarım kaldı',
 }
 
-/** To the window the agent runs in; where that cannot be brought up, to its page here */
-const visit = ({ id, path }: Mascot) =>
-  canGoTo() ? goTo(id, path) : inApp() ? tell('open', { path }) : window.location.assign(path)
+const open = (path: string) => inApp() ? tell('open', { path }) : window.location.assign(path)
 
 function useMascots(): Mascot[] {
   const world = useRef<MascotWorld>(new Map())
   const [mascots, setMascots] = useState<Mascot[]>([])
+  const { agents } = useOwnAgents()
+  const own = useRef(agents)
+  own.current = agents
   useEffect(() => {
     const show = () => {
-      const next = mascotsOf(world.current, loadTitles(), loadClosed(), Date.now(), loadShowWaiting())
+      const next = mascotsOf(world.current, loadTitles(), loadClosed(), Date.now(), own.current, loadShowWaiting())
       for (const { session, title, text } of takeNotices(world.current, Date.now())) {
         const m = next.find(m => m.id === session)
         if (m && inApp()) tell('notify', { title: `${m.title} ${title}`, text, path: m.path })
@@ -76,46 +79,68 @@ export function Mascots() {
   const behind = useBehind()
   // Names open to the left while the pointer is here; the faces keep their places
   const [near, setNear] = useState(false)
-  const list = useRef<HTMLUListElement>(null)
+  const dock = useRef<HTMLDivElement>(null)
+  const [openId, setOpenId] = useState<string | null>(null)
+  const openMascot = shown.find(m => m.id === openId)
+  const isOpen = openMascot !== undefined
+
+  // Out of the way until a card is open: only then does the window take the keyboard
+  useEffect(() => { if (inApp()) tell('focus', { on: isOpen ? '1' : '0' }) }, [isOpen])
+  useEffect(() => {
+    const close = () => setOpenId(null)
+    window.addEventListener('mascots-shown', close)
+    return () => window.removeEventListener('mascots-shown', close)
+  }, [])
 
   // The window is only as big as what it shows: the rest of the screen stays clickable
   useLayoutEffect(() => {
-    if (!inApp() || !list.current) return
-    const box = list.current.getBoundingClientRect()
-    tell('size', { w: String(Math.ceil(box.width)), h: String(Math.ceil(box.height)) })
-  }, [shown, near, behind])
+    if (!inApp() || !dock.current) return
+    const fit = () => {
+      const box = dock.current!.getBoundingClientRect()
+      tell('size', { w: String(Math.ceil(box.width)), h: String(Math.ceil(box.height)) })
+    }
+    const observer = new ResizeObserver(fit)
+    observer.observe(dock.current)
+    return () => observer.disconnect()
+  }, [])
 
   return (
-    <ul ref={list} className="mascots" style={{ maxHeight: window.screen.availHeight - 40 }} aria-label="Ajanlar" onMouseEnter={() => setNear(true)} onMouseLeave={() => setNear(false)}>
-      {shown.map(m => (
-        <li key={m.id} className="mascot-row">
-          <button type="button" className={`mascot mascot-${m.state}`} style={{ '--hue': m.hue } as React.CSSProperties}
-            onClick={() => visit(m)}
-            aria-label={`${m.title}: ${STATE_TEXT[m.state]}${m.bubble ? `. ${m.bubble.head} ${m.bubble.text}` : ''}`}>
-            {m.bubble && <span className="mascot-bubble"><b>{m.bubble.head}</b><span>{m.bubble.text}</span></span>}
-            {near && !m.bubble && <span className="mascot-name">{m.title}</span>}
-            <span className="mascot-body">
-              <span className="mascot-ball"><Face state={m.state} /></span>
-              {m.helpers > 0 && <span className="mascot-helpers">{m.helpers}</span>}
-            </span>
-          </button>
-        </li>
-      ))}
-      {all.length > MASCOTS_MAX && (
-        <li>
-          <button type="button" className="mascot-layer mascot-more" aria-expanded={everyone} onClick={() => setEveryone(e => !e)}
-            aria-label={everyone ? 'Daha az göster' : `${all.length - shown.length} ajan daha göster`}>
-            {everyone ? '−' : `+${all.length - shown.length}`}
-          </button>
-        </li>
-      )}
-      {shown.length > 0 && inApp() && (
-        <li className="mascot-foot">
-          {near && <button type="button" className="mascot-layer" onClick={() => tell('layer', { to: behind ? 'front' : 'back' })}>
-            {behind ? '↑ Öne al' : '↓ Arkaya al'}
-          </button>}
-        </li>
-      )}
-    </ul>
+    <div ref={dock} className="mascot-dock">
+      {/* Beside the faces, not among them, so that they keep their places */}
+      {openMascot && <MascotCard key={openMascot.id} mascot={openMascot} onClose={() => setOpenId(null)}
+        onOpen={() => { setOpenId(null); open(openMascot.path) }}
+        onGoTo={canGoTo() ? () => { setOpenId(null); goTo(openMascot.id, openMascot.path) } : undefined} />}
+      <ul className="mascots" style={{ maxHeight: window.screen.availHeight - 40 }} aria-label="Ajanlar" onMouseEnter={() => setNear(true)} onMouseLeave={() => setNear(false)}>
+        {shown.map(m => (
+          <li key={m.id} className="mascot-row">
+            <button type="button" className={`mascot mascot-${m.state}`} style={{ '--hue': m.hue } as React.CSSProperties}
+              onClick={() => setOpenId(id => id === m.id ? null : m.id)} aria-expanded={openId === m.id}
+              aria-label={`${m.title}: ${STATE_TEXT[m.state]}${m.bubble ? `. ${m.bubble.head} ${m.bubble.text}` : ''}`}>
+              {!openMascot && m.bubble && <span className="mascot-bubble"><b>{m.bubble.head}</b><span>{m.bubble.text}</span></span>}
+              {!openMascot && near && !m.bubble && <span className="mascot-name">{m.title}</span>}
+              <span className="mascot-body">
+                <span className="mascot-ball"><Face state={m.state} /></span>
+                {m.helpers > 0 && <span className="mascot-helpers">{m.helpers}</span>}
+              </span>
+            </button>
+          </li>
+        ))}
+        {all.length > MASCOTS_MAX && (
+          <li>
+            <button type="button" className="mascot-layer mascot-more" aria-expanded={everyone} onClick={() => setEveryone(e => !e)}
+              aria-label={everyone ? 'Daha az göster' : `${all.length - shown.length} ajan daha göster`}>
+              {everyone ? '−' : `+${all.length - shown.length}`}
+            </button>
+          </li>
+        )}
+        {shown.length > 0 && inApp() && (
+          <li className="mascot-foot">
+            {near && <button type="button" className="mascot-layer" onClick={() => tell('layer', { to: behind ? 'front' : 'back' })}>
+              {behind ? '↑ Öne al' : '↓ Arkaya al'}
+            </button>}
+          </li>
+        )}
+      </ul>
+    </div>
   )
 }

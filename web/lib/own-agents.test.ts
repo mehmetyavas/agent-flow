@@ -4,7 +4,7 @@ import { ALL_SESSIONS, scopedId } from './all-sessions'
 import { dropOutcome, filterTasks, ownAgentAt, taskJob, type OwnAgent, type Task } from './own-agents'
 
 const agent = (over: Partial<OwnAgent> = {}): OwnAgent =>
-  ({ id: 's1', title: 'P', cwd: '/p', activity: 'idle', queue: [], ...over })
+  ({ id: 's1', title: 'P', cwd: '/p', activity: 'idle', queue: [], cols: 80, rows: 30, ...over })
 const task = (over: Partial<Task> = {}): Task =>
   ({ id: 'X-1', project: 'İşler', section: 'Bölüm', text: 'Giriş ekranı', state: 'todo', plane: 'X-1', file: '/g.md', line: 3, ...over })
 

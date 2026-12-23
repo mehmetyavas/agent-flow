@@ -88,10 +88,32 @@ test('long silent work keeps its face; what a waiting session left open does not
   assert.equal(look(w, later).length, 0)
 })
 
+test('an agent of ours says itself that it waits, even before it has a session', () => {
+  const own = (over = {}) => ({ id: session.id, title: 'Benim', cwd: '/', activity: 'waiting' as const, queue: [], cols: 80, rows: 30, ...over })
+  const seen = mascotsOf(world(job()), new Map(), none, NOW, [own(), own({ id: 'yeni-9', title: 'Yeni' })])
+  assert.deepEqual(seen.map(m => [m.title, m.state, !!m.own]), [['Demo', 'asking', true], ['Yeni', 'asking', true]])
+})
+
+test('the step an agent is stuck on is told until it ends', () => {
+  const w = world(job())
+  const event = (type: string) => applyMessage(w, { type: 'agent-event', event: { time: 1, type, payload: { toolUseId: 't', tool: 'Bash', args: 'npm test' }, sessionId: session.id } }, NOW)
+  event('tool_call_start')
+  assert.equal(look(w)[0].step?.text, 'Bash: npm test')
+  event('tool_call_end')
+  assert.equal(look(w)[0].step, undefined)
+})
+
 test('ended and closed sessions have no face; the name given by the user is used', () => {
   const w = world()
   assert.equal(mascotsOf(w, new Map([[session.id, 'Mağaza']]), none, NOW)[0].path, '/magaza-aaaa1111')
   assert.equal(mascotsOf(w, new Map(), { sessions: { [session.id]: { at: NOW, live: true } }, agents: {} }, NOW).length, 0)
   applyMessage(w, { type: 'session-ended', sessionId: session.id }, NOW)
   assert.equal(look(w).length, 0)
+})
+
+test('an agent of ours that waits keeps its face however long it has been; an idle one does not come back as new', () => {
+  const own = (activity: 'waiting' | 'idle') => [{ id: session.id, title: 'Benim', cwd: '/', activity, queue: [], cols: 80, rows: 30 }]
+  const seen = (activity: 'waiting' | 'idle') => mascotsOf(world(), new Map(), none, NOW + RECENT_MS, own(activity))
+  assert.deepEqual(seen('waiting').map(m => m.state), ['asking'])
+  assert.equal(seen('idle').length, 0)
 })

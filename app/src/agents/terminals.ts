@@ -92,8 +92,8 @@ export class Terminals {
   constructor(private readonly command = 'claude') {}
 
   list(): OwnAgent[] {
-    return [...this.agents.values()].map(({ id, title, cwd, model, activity, queue }) =>
-      ({ id, title, cwd, model, activity, queue: queue.waiting }))
+    return [...this.agents.values()].map(({ id, title, cwd, model, activity, queue, pty }) =>
+      ({ id, title, cwd, model, activity, queue: queue.waiting, cols: pty.cols, rows: pty.rows }))
   }
 
   /** `cols`: as wide as it will be shown, as a later resize repeats what is already printed */

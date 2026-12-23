@@ -14,7 +14,7 @@ test('the switch hides only waiting sessions', () => {
 
 test('a hidden mascot comes out when its session wakes', () => {
   const world: MascotWorld = new Map()
-  const ids = (show: boolean) => mascotsOf(world, new Map(), { sessions: {}, agents: {} }, NOW, show).map(m => m.id)
+  const ids = (show: boolean) => mascotsOf(world, new Map(), { sessions: {}, agents: {} }, NOW, [], show).map(m => m.id)
   applyMessage(world, { type: 'session-list', sessions: [session('a'), session('b', true)] }, NOW)
   assert.deepEqual(ids(true), ['a', 'b'])
   assert.deepEqual(ids(false), ['a'])

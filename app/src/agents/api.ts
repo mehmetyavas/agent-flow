@@ -7,6 +7,7 @@ import { randomBytes, timingSafeEqual } from 'crypto'
 import * as http from 'http'
 import { isLoopbackHost } from '../../../extension/src/request-guard'
 import { listFolders, readConfig } from './config'
+import { bringToFront } from './front'
 import { MAX_IMAGE, saveImage } from './images'
 import { readTasks } from './tasks'
 import { Terminals } from './terminals'
@@ -97,6 +98,7 @@ export function createAgentsApi(terminals = new Terminals(), key = randomBytes(3
           terminals.resize(id, Number(cols), Number(rows))
           return reply(200, {})
         }
+        case 'POST sessions/:id/front': await bringToFront(id); return reply(200, {})
         case 'GET agents/:id/output': {
           if (!terminals.list().some(a => a.id === id)) return reply(404, { error: 'Ajan bulunamadı' })
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
