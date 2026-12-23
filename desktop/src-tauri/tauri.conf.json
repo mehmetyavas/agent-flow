@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Ajan Ekranı",
+  "mainBinaryName": "ajan-ekrani",
+  "version": "0.1.0",
+  "identifier": "io.github.mehmetyavas.ajan-ekrani",
+  "build": { "beforeBuildCommand": "node ../desktop/prepare.js", "frontendDist": "../ui" },
+  "app": { "macOSPrivateApi": true, "windows": [], "security": { "csp": "default-src 'none'; style-src 'unsafe-inline'" } },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "nsis"],
+    "category": "DeveloperTool",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": { "../server": "server" }
+  }
+}

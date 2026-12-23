@@ -1,0 +1,140 @@
+/** The round faces that stand for the orchestrators while the app window is away */
+import type { AgentEvent, AgentJob, SessionInfo } from './bridge-types'
+import { agentPath } from './agent-address'
+import { formatDuration } from './job-history'
+import { staysClosed, type Closed } from './closed-agents'
+
+export const MASCOT_PATH = '/maskot'
+/** How long a finished job stays news */
+export const NEWS_MS = 14_000
+export const MASCOTS_MAX = 7
+/** A permission wait is a guess from silence, so it must not last for ever */
+const ASKING_MAX_MS = 30 * 60_000
+
+interface Entry {
+  session: SessionInfo
+  jobs: Map<string, AgentJob>
+  model?: string
+  askingSince?: number
+  news?: { job: AgentJob; at: number }
+}
+
+export type MascotWorld = Map<string, Entry>
+
+export type RelayMessage =
+  | { type: 'session-list'; sessions: SessionInfo[] }
+  | { type: 'session-started'; session: SessionInfo }
+  | { type: 'session-ended'; sessionId: string }
+  | { type: 'session-updated'; sessionId: string; label: string }
+  | { type: 'agent-event'; event: AgentEvent }
+  | { type: 'agent-event-batch'; events: AgentEvent[] }
+
+export interface Mascot {
+  id: string
+  title: string
+  path: string
+  hue: number
+  state: 'busy' | 'idle' | 'asking' | 'happy' | 'sad'
+  /** Sub-agents at work under it */
+  helpers: number
+  bubble?: { head: string; text: string }
+}
+
+const finished = (job: AgentJob) => job.status !== 'running'
+
+function applyJobs(entry: Entry, jobs: unknown, now: number) {
+  if (!Array.isArray(jobs)) return
+  for (const job of jobs as AgentJob[]) {
+    if (typeof job?.id !== 'string') continue
+    const before = entry.jobs.get(job.id)
+    entry.jobs.set(job.id, job)
+    // Only what ends while we watch is news, not the history sent on connecting
+    const justEnded = before ? !finished(before) : now - (job.end ?? 0) < 5000 && entry.jobs.size > jobs.length
+    if (finished(job) && justEnded) entry.news = { job, at: now }
+    else if (entry.news?.job.id === job.id) entry.news.job = job
+  }
+}
+
+function applyEvent(world: MascotWorld, event: AgentEvent, now: number) {
+  const entry = event.sessionId ? world.get(event.sessionId) : undefined
+  if (!entry) return
+  if (event.type === 'agent_history') return applyJobs(entry, event.payload.jobs, now)
+  if (event.type === 'permission_requested') entry.askingSince = now
+  else if (event.type !== 'context_update') entry.askingSince = undefined
+}
+
+export function applyMessage(world: MascotWorld, message: RelayMessage, now: number): void {
+  const add = (session: SessionInfo) => {
+    const known = world.get(session.id)
+    if (known) known.session = { ...session, status: 'active' }
+    else world.set(session.id, { session, jobs: new Map() })
+  }
+  switch (message.type) {
+    case 'session-list': {
+      const ids = new Set(message.sessions.map(s => s.id))
+      for (const id of world.keys()) if (!ids.has(id)) world.delete(id)
+      for (const s of message.sessions) {
+        add(s)
+        world.get(s.id)!.session = s
+      }
+      break
+    }
+    case 'session-started': add(message.session); break
+    case 'session-ended': {
+      const entry = world.get(message.sessionId)
+      if (entry) entry.session = { ...entry.session, status: 'completed' }
+      break
+    }
+    case 'session-updated': {
+      const entry = world.get(message.sessionId)
+      if (entry) entry.session = { ...entry.session, label: message.label }
+      break
+    }
+    case 'agent-event': applyEvent(world, message.event, now); break
+    case 'agent-event-batch': for (const e of message.events) applyEvent(world, e, now); break
+  }
+}
+
+/** Nothing that ended before the faces came on screen is news */
+export function forgetNews(world: MascotWorld): void {
+  for (const entry of world.values()) entry.news = undefined
+}
+
+const oneLine = (text: string) => text.replace(/[*`#]+/g, '').replace(/\s+/g, ' ').trim()
+
+const HEAD: Record<AgentJob['status'], string> = { running: '…', done: '✓', stopped: '■ durduruldu', error: '✕ hata' }
+
+function newsBubble({ job }: { job: AgentJob }) {
+  const took = job.end ? formatDuration(job.end - job.start) : ''
+  const own = job.kind === 'request'
+  return {
+    head: [`${HEAD[job.status]} ${own ? '' : oneLine(job.name)}`.trim(), took].filter(Boolean).join(' · '),
+    text: oneLine(job.summary || (own ? job.task : `İşi: ${job.task || job.name}`)),
+  }
+}
+
+export function hueOf(id: string): number {
+  let h = 0
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  // Eight well separated colours, away from the red and amber that mean trouble
+  return [195, 265, 160, 310, 220, 130, 285, 178][h % 8]
+}
+
+export function mascotsOf(world: MascotWorld, titles: ReadonlyMap<string, string>, closed: Closed, now: number): Mascot[] {
+  return [...world.values()]
+    .filter(({ session }) => session.status === 'active' && !staysClosed(closed, session.id, session.lastActivityTime))
+    .sort((a, b) => a.session.startTime - b.session.startTime)
+    .map(({ session, jobs, askingSince, news }) => {
+      const running = [...jobs.values()].filter(j => j.status === 'running')
+      const asking = askingSince !== undefined && now - askingSince < ASKING_MAX_MS
+      const fresh = news && now - news.at < NEWS_MS ? news : undefined
+      const title = titles.get(session.id) ?? session.label
+      return {
+        id: session.id, title, path: agentPath(title, session.id), hue: hueOf(session.id),
+        helpers: running.filter(j => j.kind !== 'request').length,
+        state: asking ? 'asking' : fresh ? (fresh.job.status === 'done' ? 'happy' : 'sad') : running.length ? 'busy' : 'idle',
+        bubble: asking ? { head: 'Seni bekliyor olabilir', text: 'Bir adımda takıldı, onay istiyor olabilir. Bakmak için tıkla.' }
+          : fresh && newsBubble(fresh),
+      }
+    })
+}

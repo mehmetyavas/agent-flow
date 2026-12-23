@@ -269,3 +269,36 @@
 @media (prefers-reduced-motion: reduce) {
   .bar-button, .canvas-tools { transition: none; }
 }
+
+/* The desktop app's mascots: a clear window at the right edge of the screen */
+.mascots { position: fixed; top: 0; right: 0; display: grid; justify-items: end; gap: 6px; padding: 10px; margin: 0; list-style: none; width: max-content; }
+.mascot { display: flex; align-items: center; gap: 12px; border: 0; padding: 0; background: none; cursor: pointer; text-align: left; color: #04121c; }
+.mascot-body { position: relative; display: grid; justify-items: center; gap: 3px; width: 84px; }
+.mascot-ball {
+  position: relative; display: grid; width: 56px; height: 56px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 26%, hsl(var(--hue) 95% 88%), hsl(var(--hue) 80% 66%) 55%, hsl(var(--hue) 62% 48%));
+  box-shadow: 0 3px 9px rgb(0 0 0 / .38), 0 0 0 2px rgb(5 5 16 / .72);
+}
+.mascot-ball::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 2.5px solid transparent; }
+.mascot-busy .mascot-ball::after { border-top-color: #ffbb44; border-right-color: #ffbb44; animation: mascot-spin 1.5s linear infinite; }
+.mascot-busy .mascot-eyes { animation: mascot-look 3.6s ease-in-out infinite; }
+.mascot-idle .mascot-ball { filter: saturate(.45) brightness(.82); }
+.mascot-asking .mascot-ball::after { border-color: #ffaa33; }
+.mascot-asking .mascot-ball { animation: mascot-hop 1.6s ease-in-out infinite; }
+.mascot-happy .mascot-ball::after { border-color: #66ffaa; }
+.mascot-happy .mascot-ball { animation: mascot-hop .6s ease-out 2; }
+.mascot-sad .mascot-ball::after { border-color: #ff5566; }
+.mascot-name { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 5px; padding: 1px 6px; font-size: 11px; line-height: 16px; color: #d8f3ff; background: rgb(5 5 16 / .86); }
+.mascot-helpers { position: absolute; top: -3px; right: 9px; min-width: 19px; border-radius: 10px; padding: 0 5px; font-size: 11px; font-weight: 700; line-height: 19px; text-align: center; color: #1b1000; background: #ffbb44; }
+.mascot-bubble { position: relative; display: grid; gap: 3px; width: 288px; border: 1px solid rgb(100 200 255 / .3); border-radius: 8px; padding: 9px 12px; font-size: 12.5px; line-height: 17px; color: #d8f3ff; background: #0a0f1e; }
+.mascot-bubble b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #66ffaa; }
+.mascot-bubble span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow-wrap: anywhere; }
+.mascot-bubble::after { content: ''; position: absolute; top: calc(50% - 6px); right: -6px; width: 10px; height: 10px; rotate: 45deg; border: solid rgb(100 200 255 / .3); border-width: 1px 1px 0 0; background: #0a0f1e; }
+.mascot-sad .mascot-bubble b { color: #ff8f9b; }
+.mascot-asking .mascot-bubble b { color: #ffc36b; }
+.mascot:focus-visible { outline: 2px solid #aaeeff; outline-offset: 2px; border-radius: 10px; }
+.mascot-more { width: 84px; text-align: center; font-size: 11px; line-height: 18px; border-radius: 5px; color: #d8f3ff; background: rgb(5 5 16 / .86); }
+@keyframes mascot-spin { to { rotate: 360deg; } }
+@keyframes mascot-look { 0%, 45%, 100% { translate: 0 1px; } 50%, 68% { translate: -2.5px 1px; } 74%, 94% { translate: 2.5px 1px; } }
+@keyframes mascot-hop { 0%, 60%, 100% { translate: 0; } 30% { translate: 0 -5px; } }
+@media (prefers-reduced-motion: reduce) { .mascot *, .mascot-ball::after { animation: none !important; } }

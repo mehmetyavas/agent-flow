@@ -8,7 +8,7 @@ import * as path from 'path'
 
 const WEBVIEW_DIR = path.join(__dirname, 'webview')
 
-const htmlShell = (key: string) => `<!DOCTYPE html>
+const htmlShell = (key: string, background: string) => `<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8">
@@ -18,7 +18,7 @@ const htmlShell = (key: string) => `<!DOCTYPE html>
   <link rel="stylesheet" href="/index.css">
   <style>html, body { height: 100%; margin: 0; padding: 0; }</style>
 </head>
-<body class="font-sans antialiased" style="background: #0a0a1a;">
+<body class="font-sans antialiased" style="background: ${background};">
   <div id="root" style="height: 100%;"></div>
   <script src="/index.js"></script>
 </body>
@@ -47,7 +47,8 @@ export function serveStatic(req: http.IncomingMessage, res: http.ServerResponse,
       'Content-Security-Policy': "frame-ancestors 'none'",
       'X-Frame-Options': 'DENY',
     })
-    res.end(htmlShell(key))
+    // The desktop app shows the mascots in a clear window
+    res.end(htmlShell(key, url.split('?')[0] === '/maskot' ? 'transparent' : '#0a0a1a'))
     return
   }
 

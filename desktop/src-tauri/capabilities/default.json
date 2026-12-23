@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The pages get no access to the shell: they only ask through addresses it catches (src/main.rs)",
+  "windows": ["main", "mascots"],
+  "permissions": []
+}

@@ -12,9 +12,11 @@
     "build:webview": "pnpm --filter agent-flow-web run build:webview",
     "build:all": "pnpm run build:webview && pnpm run build:extension",
     "build:app": "node app/build.js",
+    "build:desktop": "node app/build.js && cd desktop && tauri build",
     "test": "node --import tsx --test \"scripts/**/*.test.ts\" \"app/src/**/*.test.ts\" && tsx --tsconfig web/tsconfig.json --test \"web/hooks/**/*.test.ts\" \"web/lib/**/*.test.ts\""
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "concurrently": "^9.2.1",
     "esbuild": "^0.20.2",
     "node-pty": "1.1.0",
