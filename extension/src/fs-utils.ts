@@ -56,3 +56,10 @@ export function readNewFileLines(
 export function foldPathCase(p: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p
 }
+
+/** Deleting a watched file or folder is an error event on Windows, and an
+ *  unhandled one ends the process. The polls beside every watcher carry on. */
+export function closeOnError<W extends fs.FSWatcher>(watcher: W): W {
+  watcher.on('error', () => watcher.close())
+  return watcher
+}

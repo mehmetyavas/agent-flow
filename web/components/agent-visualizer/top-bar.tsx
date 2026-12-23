@@ -52,7 +52,7 @@ const tabsWidth = (sessions: SessionInfo[]) =>
   sessions.reduce((sum, s) => sum + Math.min(18, s.label.length) * 6.7 + 50, 90)
 /** Below this the lesser controls go into a menu */
 const FULL_BAR = 1180
-const CONTROLS_W = { full: 800, short: 330 }
+const CONTROLS_W = { full: 930, short: 460 }
 
 // ─── Connection Status Indicator ────────────────────────────────────────────
 
@@ -102,6 +102,10 @@ export interface TopBarProps {
   onNewAgent?: () => void
   onToggleTasks?: () => void
   showTasks?: boolean
+  /** Open sessions without recent work */
+  waitingCount: number
+  showWaiting: boolean
+  onShowWaiting: (show: boolean) => void
   /** Dead agents on screen */
   ghostCount: number
   onClearGhosts: () => void
@@ -115,6 +119,7 @@ export const TopBar = memo(function TopBar({
   agentCount, totalTokens,
   showFileAttention, showTranscript, showCostOverlay, showTimeline, isMuted,
   onTogglePanel, onToggleTimeline, onToggleMute,
+  waitingCount, showWaiting, onShowWaiting,
   ghostCount, onClearGhosts, onNewAgent, onToggleTasks, showTasks = false, windowWidth,
 }: TopBarProps) {
   const full = windowWidth >= FULL_BAR
@@ -168,6 +173,9 @@ export const TopBar = memo(function TopBar({
         {isVSCode && <ConnectionIndicator status={connectionStatus} />}
         {full && stats}
         {onNewAgent && <button type="button" className="bar-button bar-button-strong" onClick={onNewAgent}>＋ Ajan</button>}
+        {(waitingCount > 0 || !showWaiting) && (
+          <ToggleButton active={showWaiting} onClick={() => onShowWaiting(!showWaiting)}>Bekleyenler ({waitingCount})</ToggleButton>
+        )}
         {onToggleTasks && <ToggleButton active={showTasks} onClick={onToggleTasks}>Görevler</ToggleButton>}
         {full ? <>{clear}{extras}</> : (
           <Popover name="Diğer seçenekler" align="right" label="⋯">

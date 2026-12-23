@@ -10,6 +10,7 @@
 export type AgentEventType =
   | 'agent_spawn'
   | 'agent_complete'
+  | 'agent_dismiss'
   | 'agent_idle'
   | 'agent_history'
   | 'agent_cwd'
@@ -38,6 +39,8 @@ export interface SessionInfo {
   status: 'active' | 'completed'
   startTime: number
   lastActivityTime: number
+  /** Its program is open, but nothing has happened in it since we started watching */
+  waiting?: boolean
 }
 
 // ─── Extension → Webview Messages ────────────────────────────────────────────

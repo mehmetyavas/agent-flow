@@ -12,7 +12,7 @@ import { HookServer } from '../extension/src/hook-server'
 import { AgentEvent, AgentJob, SessionInfo, WatchedSession } from '../extension/src/protocol'
 import { HISTORY_MAX } from '../extension/src/agent-history'
 import { TranscriptParser } from '../extension/src/transcript-parser'
-import { readNewFileLines, foldPathCase } from '../extension/src/fs-utils'
+import { closeOnError, readNewFileLines, foldPathCase } from '../extension/src/fs-utils'
 import { scanSubagentsDir, readSubagentNewLines, newestSubagentMtime } from '../extension/src/subagent-watcher'
 import { followSession } from '../extension/src/session-relocation'
 import { handlePermissionDetection } from '../extension/src/permission-detection'
@@ -122,7 +122,10 @@ function broadcastSessionLifecycle(type: 'started' | 'ended' | 'updated', sessio
   if (type === 'started') {
     broadcast(JSON.stringify({
       type: 'session-started',
-      session: { id: sessionId, label, status: 'active', startTime: Date.now(), lastActivityTime: Date.now() } as SessionInfo,
+      session: {
+        id: sessionId, label, status: 'active', startTime: Date.now(), lastActivityTime: waiting.get(sessionId) ?? Date.now(),
+        ...(waiting.has(sessionId) ? { waiting: true } : {}),
+      } as SessionInfo,
     }))
   } else if (type === 'ended') {
     broadcast(JSON.stringify({ type: 'session-ended', sessionId }))
@@ -139,6 +142,10 @@ const hookSessions = new HookSessionTracker()
 /** Which sessions have their Claude Code program open */
 const presence = new ClaudePresence()
 const PRESENCE_POLL_MS = 3000
+/** Open sessions with no work since we found them, with the time of their last work */
+const waiting = new Map<string, number>()
+/** Reading a session's past is not work in it */
+let attaching: string | null = null
 
 function elapsed(sessionId?: string): number {
   if (sessionId) {
@@ -185,6 +192,7 @@ function resetInactivityTimer(sessionId: string) {
   if (!session) return
 
   const wasCompleted = session.sessionCompleted
+  const wokeUp = attaching !== sessionId && waiting.delete(sessionId)
   session.lastActivityTime = Date.now()
   session.sessionCompleted = false
 
@@ -198,8 +206,8 @@ function resetInactivityTimer(sessionId: string) {
     },
       sessionId,
     })
-    broadcastSessionLifecycle('started', sessionId, session.label)
   }
+  if (wasCompleted || wokeUp) broadcastSessionLifecycle('started', sessionId, session.label)
 
   if (session.inactivityTimer) clearTimeout(session.inactivityTimer)
   // Quiet with its program still open is waiting, not finished; closing it ends the session
@@ -223,7 +231,26 @@ function completeSession(sessionId: string) {
   broadcastSessionLifecycle('ended', sessionId, session.label)
 }
 
-function watchSession(sessionId: string, filePath: string) {
+/** `quietSince`: found only because its program is open; its last work was then */
+function watchSession(sessionId: string, filePath: string, quietSince?: number) {
+  if (quietSince !== undefined) waiting.set(sessionId, quietSince)
+  attaching = sessionId
+  try { attachSession(sessionId, filePath) } finally { attaching = null }
+  const session = sessions.get(sessionId)
+  if (!session || quietSince === undefined) return
+  session.lastActivityTime = quietSince
+  // Its transcripts have all been still, so what looks like unfinished work was abandoned.
+  // A sub-agent that writes again comes back.
+  for (const name of session.spawnedSubagents) {
+    // Only a finished agent can be taken off the screen, and only after its spawn: clients order by time
+    emitEvent({ time: elapsed(sessionId), type: 'agent_complete', payload: { name } }, sessionId)
+    emitEvent({ time: elapsed(sessionId), type: 'agent_dismiss', payload: { name } }, sessionId)
+  }
+  for (const sub of session.subagentWatchers.values()) if (session.spawnedSubagents.has(sub.agentName)) sub.completed = true
+  session.spawnedSubagents.clear()
+}
+
+function attachSession(sessionId: string, filePath: string) {
   const defaultLabel = `Session ${sessionId.slice(0, SESSION_ID_DISPLAY)}`
   const session: WatchedSession = {
     sessionId, filePath,
@@ -272,9 +299,9 @@ function watchSession(sessionId: string, filePath: string) {
   parser.emitCatchUpEntries(catchUpEntries, session, sessionId)
   parser.emitHistory(session, sessionId)
 
-  const watchTranscript = () => fs.watch(session.filePath, (eventType) => {
+  const watchTranscript = () => closeOnError(fs.watch(session.filePath, (eventType) => {
     if (eventType === 'change') readNewLines(sessionId)
-  })
+  }))
   session.fileWatcher = watchTranscript()
 
   session.pollTimer = setInterval(() => {
@@ -360,9 +387,9 @@ function scanForActiveSessions(workspace: string) {
         }
 
         const ageSeconds = (Date.now() - newestMtime) / 1000
-        if (ageSeconds <= ACTIVE_SESSION_AGE_S && !sessions.has(sessionId)) {
-          watchSession(sessionId, filePath)
-        }
+        if (sessions.has(sessionId)) continue
+        if (ageSeconds <= ACTIVE_SESSION_AGE_S) watchSession(sessionId, filePath)
+        else if (presence.isOpen(sessionId)) watchSession(sessionId, filePath, newestMtime)
       }
     } catch {}
   }
@@ -567,10 +594,13 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
       const sessionList: SessionInfo[] = []
       for (const session of sessions.values()) {
         if (!session.sessionDetected) continue
+        const quiet = waiting.has(session.sessionId)
+        if (quiet && session.sessionCompleted) continue // closed without any work while we watched
         sessionList.push({
           id: session.sessionId, label: session.label,
           status: session.sessionCompleted ? 'completed' : 'active',
           startTime: session.sessionStartTime, lastActivityTime: session.lastActivityTime,
+          ...(quiet ? { waiting: true } : {}),
         })
       }
       sessionList.push(...hookSessions.getActiveSessions().filter(s => !sessions.has(s.id)))
@@ -618,6 +648,8 @@ export async function createRelay(options: RelayOptions): Promise<Relay> {
           session.fileWatcher?.close()
           if (session.pollTimer) clearInterval(session.pollTimer)
           if (session.inactivityTimer) clearTimeout(session.inactivityTimer)
+          session.subagentsDirWatcher?.close()
+          for (const sub of session.subagentWatchers.values()) sub.watcher?.close()
         }
       }
       codexWatcher?.dispose()

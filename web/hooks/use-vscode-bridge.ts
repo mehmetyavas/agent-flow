@@ -6,6 +6,7 @@ import { SimulationEvent } from '@/lib/agent-types'
 import { jobsFromEvents, mergeJobs, requestsFromEvents } from '@/lib/job-history'
 import type { AgentJob } from '@/lib/bridge-types'
 import { eventStaysClosed, loadClosed, saveClosed, staysClosed, withClosedAgents, type Closed } from '@/lib/closed-agents'
+import { hiddenAsWaiting, loadShowWaiting, saveShowWaiting } from '@/lib/waiting-sessions'
 import { ALL_SESSIONS, mergeSessions, scopedId, sessionOf, toSharedEvent, unscoped } from '@/lib/all-sessions'
 
 /** Wait for the replayed histories before merging them, so they play in order */
@@ -57,6 +58,11 @@ interface BridgeHookResult {
   closedCount: number
   /** Bring every closed session back */
   showClosed: () => void
+  /** Whether open sessions without recent work are on screen */
+  showWaiting: boolean
+  /** How many there are, shown or not */
+  waitingCount: number
+  setShowWaiting: (show: boolean) => void
 }
 
 /**
@@ -101,6 +107,11 @@ export function useVSCodeBridge(): BridgeHookResult {
   /** Sessions the relay knows but the user closed here */
   const dismissedSessionsRef = useRef<Map<string, SessionInfo>>(new Map())
   const [closedCount, setClosedCount] = useState(0)
+  /** Waiting sessions kept off the screen by the switch */
+  const hiddenWaitingRef = useRef<Map<string, SessionInfo>>(new Map())
+  const [hiddenWaitingCount, setHiddenWaitingCount] = useState(0)
+  const [showWaiting, setShowWaitingState] = useState(loadShowWaiting)
+  const showWaitingRef = useRef(showWaiting)
   const closedRef = useRef<Closed | null>(null)
   const closed = useCallback(() => closedRef.current ??= loadClosed(), [])
 
@@ -111,7 +122,7 @@ export function useVSCodeBridge(): BridgeHookResult {
       mergeTimerRef.current = null
       if (selectedSessionIdRef.current !== ALL_SESSIONS) return
       const shown = [...knownSessionsRef.current.values()]
-      sharedBaseRef.current = Math.min(...shown.map(s => s.startTime))
+      sharedBaseRef.current = shown.length ? Math.min(...shown.map(s => s.startTime)) : Date.now()
       sessionSwitchPendingRef.current = false
       pendingEventsRef.current.length = 0
       const histories = new Map(shown.map(s => [s.id, withClosedAgents(sessionEventsRef.current.get(s.id) ?? [], s, closed())]))
@@ -268,14 +279,19 @@ export function useVSCodeBridge(): BridgeHookResult {
         setSessionsWithActivity(new Set())
         dismissedSessionsRef.current.clear()
         setClosedCount(0)
+        hiddenWaitingRef.current.clear()
+        setHiddenWaitingCount(0)
         setEventVersion(v => v + 1)
         return
       }
       if (type === 'list') {
         const all = data as SessionInfo[]
-        const sessionList = all.filter(s => !staysClosed(closed(), s.id, s.lastActivityTime))
-        dismissedSessionsRef.current = new Map(all.filter(s => !sessionList.includes(s)).map(s => [s.id, s]))
+        const kept = all.filter(s => !staysClosed(closed(), s.id, s.lastActivityTime))
+        dismissedSessionsRef.current = new Map(all.filter(s => !kept.includes(s)).map(s => [s.id, s]))
         setClosedCount(dismissedSessionsRef.current.size)
+        const sessionList = kept.filter(s => !hiddenAsWaiting(s, showWaitingRef.current))
+        hiddenWaitingRef.current = new Map(kept.filter(s => !sessionList.includes(s)).map(s => [s.id, s]))
+        setHiddenWaitingCount(hiddenWaitingRef.current.size)
         setSessions(sessionList)
         knownSessionsRef.current = new Map(sessionList.map(s => [s.id, s]))
         // Auto-select: prefer active sessions, then most recently active.
@@ -301,24 +317,38 @@ export function useVSCodeBridge(): BridgeHookResult {
           return
         }
         if (dismissedSessionsRef.current.delete(session.id)) setClosedCount(dismissedSessionsRef.current.size)
+        if (hiddenAsWaiting(session, showWaitingRef.current)) {
+          hiddenWaitingRef.current.set(session.id, session)
+          setHiddenWaitingCount(hiddenWaitingRef.current.size)
+          return
+        }
+        const cameOut = hiddenWaitingRef.current.delete(session.id)
+        if (cameOut) setHiddenWaitingCount(hiddenWaitingRef.current.size)
+        const known = knownSessionsRef.current.get(session.id)
+        const wokeUp = !!known?.waiting && !session.waiting
         // Resume after inactivity re-sends 'started' for a session we may already
         // be showing. Re-arming the switch for the same id would set
         // sessionSwitchPendingRef without anything ever clearing it (the layout
         // effect only runs when the selection changes), freezing event delivery.
         const selected = selectedSessionIdRef.current
         const alreadySelected = session.id === selected || selected === ALL_SESSIONS
-        if (!knownSessionsRef.current.has(session.id)) knownSessionsRef.current.set(session.id, session)
+        knownSessionsRef.current.set(session.id, known ? { ...known, waiting: session.waiting } : session)
         setSessions(prev => {
           const existing = prev.find(s => s.id === session.id)
           if (existing) {
             // Session resumed after inactivity — mark active again
             return prev.map(s => s.id === session.id
-              ? { ...s, status: 'active' as const, lastActivityTime: Date.now() }
+              ? { ...s, status: 'active' as const, lastActivityTime: Date.now(), waiting: session.waiting }
               : s)
           }
           return [...prev, session]
         })
-        if (alreadySelected) return
+        if (cameOut && selected === ALL_SESSIONS) {
+          // Its past is buffered but was never drawn
+          sessionSwitchPendingRef.current = true
+          setSharedViewVersion(v => v + 1)
+        }
+        if (alreadySelected || wokeUp) return
         // Auto-select newly started session.
         // Set switch-pending flag to prevent the animation frame from processing
         // events in the wrong simulation state before useLayoutEffect swaps it.
@@ -333,6 +363,8 @@ export function useVSCodeBridge(): BridgeHookResult {
         setSessions(prev => prev.map(s =>
           s.id === sessionId ? { ...s, label } : s
         ))
+        const hidden = hiddenWaitingRef.current.get(sessionId)
+        if (hidden) hiddenWaitingRef.current.set(sessionId, { ...hidden, label })
         const known = knownSessionsRef.current.get(sessionId)
         if (known) {
           const renamed = { ...known, label }
@@ -344,6 +376,7 @@ export function useVSCodeBridge(): BridgeHookResult {
         }
       } else if (type === 'ended') {
         const sessionId = data as string
+        if (hiddenWaitingRef.current.delete(sessionId)) setHiddenWaitingCount(hiddenWaitingRef.current.size)
         setSessions(prev => prev.map(s =>
           s.id === sessionId ? { ...s, status: 'completed' as const } : s
         ))
@@ -437,6 +470,27 @@ export function useVSCodeBridge(): BridgeHookResult {
     setSharedViewVersion(v => v + 1)
   }, [closed])
 
+  const setShowWaiting = useCallback((show: boolean) => {
+    showWaitingRef.current = show
+    saveShowWaiting(show)
+    setShowWaitingState(show)
+    const from = show ? hiddenWaitingRef.current : knownSessionsRef.current
+    const to = show ? knownSessionsRef.current : hiddenWaitingRef.current
+    const moved = [...from.values()].filter(s => s.waiting)
+    for (const s of moved) {
+      from.delete(s.id)
+      to.set(s.id, s)
+    }
+    setHiddenWaitingCount(hiddenWaitingRef.current.size)
+    if (!moved.length) return
+    const ids = new Set(moved.map(s => s.id))
+    setSessions(prev => [...prev.filter(s => !ids.has(s.id)), ...(show ? moved : [])])
+    const selected = selectedSessionIdRef.current
+    if (!selected || (!show && ids.has(selected))) selectSession(ALL_SESSIONS)
+    else if (selected === ALL_SESSIONS) sessionSwitchPendingRef.current = true
+    setSharedViewVersion(v => v + 1)
+  }, [selectSession])
+
   /** Take dead agents off the screen. Recorded in the session's history as an event,
    *  so tab switches and rebuilds replay it, and later work brings the agent back. */
   const dismissAgents = useCallback((ids: string[]) => {
@@ -502,6 +556,9 @@ export function useVSCodeBridge(): BridgeHookResult {
     removeSession,
     closedCount,
     showClosed,
+    showWaiting,
+    waitingCount: hiddenWaitingCount + sessions.filter(s => s.waiting && s.status === 'active').length,
+    setShowWaiting,
     dismissAgents,
     getJobs,
   }

@@ -13,7 +13,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { AgentEvent, SubagentState, WatchedSession, emitSubagentSpawn } from './protocol'
 import { ACTIVE_SESSION_AGE_S, SESSION_ID_DISPLAY, ORCHESTRATOR_NAME, SUBAGENT_ID_SUFFIX_LENGTH, generateSubagentFallbackName, resolveSubagentChildName } from './constants'
-import { readNewFileLines } from './fs-utils'
+import { closeOnError, readNewFileLines } from './fs-utils'
 import { TranscriptParser } from './transcript-parser'
 import { handlePermissionDetection, PermissionDetectionDelegate } from './permission-detection'
 import { createLogger } from './logger'
@@ -126,6 +126,11 @@ export function scanSubagentsDir(
         session.subagentsDirWatcher = fs.watch(session.subagentsDir, onChange)
       } catch (err) { log.debug('Subagent dir watch failed:', err) }
     }
+    // Deleting the folder is an error event on Windows, which would end the process
+    session.subagentsDirWatcher?.on('error', () => {
+      session.subagentsDirWatcher?.close()
+      session.subagentsDirWatcher = null
+    })
   }
 
   const subDir = session.subagentsDir
@@ -185,9 +190,9 @@ export function moveSubagentWatchers(
     if (session.subagentWatchers.has(newPath)) continue
     session.subagentWatchers.set(newPath, state)
     try {
-      state.watcher = fs.watch(newPath, () => {
+      state.watcher = closeOnError(fs.watch(newPath, () => {
         readSubagentNewLines(delegate, parser, newPath, sessionId)
-      })
+      }))
     } catch (err) { log.debug('Subagent file watch failed:', err) }
   }
 }
@@ -261,9 +266,9 @@ function startWatchingSubagentFile(
 
   // Watch for new content
   try {
-    state.watcher = fs.watch(filePath, () => {
+    state.watcher = closeOnError(fs.watch(filePath, () => {
       readSubagentNewLines(delegate, parser, filePath, sessionId)
-    })
+    }))
   } catch (err) { log.debug('Subagent file watch failed:', err) }
 }
 

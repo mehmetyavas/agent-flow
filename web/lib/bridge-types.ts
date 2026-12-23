@@ -19,6 +19,8 @@ export interface SessionInfo {
   status: 'active' | 'completed'
   startTime: number
   lastActivityTime: number
+  /** Its program is open, but nothing has happened in it since the relay started watching */
+  waiting?: boolean
 }
 
 /** One launch (or wake-up) of a sub-agent; mirrors AgentJob in the extension */
